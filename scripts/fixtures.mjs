@@ -8,6 +8,7 @@
 
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { mkdir, readFile, writeFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -457,6 +458,8 @@ export const localFixtures = async () => {
   const names = await readdir(dir).catch(() => [])
   return names
     .filter(name => /\.(mkv|mp4|m4v|webm|mov|avi|ts|m2ts|flv|3gp|mpg|ogv|wmv)$/i.test(name))
+    // A local symlink can point to media on a different host. Keep errors other than missing files visible.
+    .filter(name => statSync(join(dir, name), { throwIfNoEntry: false })?.isFile())
     // the subdirectory belongs in the name: it is what the test server resolves against the fixture root,
     // and without it every local file 404s. Nothing noticed, because an empty directory skips the test.
     .map(name => ({ name: `local/${name}`, path: join(dir, name), local: true }))

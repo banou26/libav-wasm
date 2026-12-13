@@ -1,89 +1,68 @@
-FROM emscripten/emsdk:4.0.3 as build
+FROM emscripten/emsdk:4.0.3 AS build
 
-# ARG LASS_VERSION=0.16.0
-ARG X264_VERSION=20191217-2245-stable
 ARG FFMPEG_VERSION=7.1
-
 ARG PREFIX=/opt/ffmpeg
 ARG MAKEFLAGS="-j4"
 
-RUN apt-get update && apt-get install -y autoconf libtool build-essential
-
-# Make sure Emscripten's tools are used instead of 'llvm-*'.
 ENV CC=emcc \
     CXX=em++ \
     AR=emar \
     NM=emnm \
     RANLIB=emranlib
 
-# libx264
-RUN cd /tmp && \
-  wget https://download.videolan.org/pub/videolan/x264/snapshots/x264-snapshot-${X264_VERSION}.tar.bz2 && \
-  tar xvfj x264-snapshot-${X264_VERSION}.tar.bz2
-
-RUN cd /tmp/x264-snapshot-${X264_VERSION} && \
-  emconfigure ./configure \
-  --prefix=${PREFIX} \
-  --host=i686-gnu \
-  --enable-static \
-  --disable-cli \
-  --disable-asm \
-  --extra-cflags="-s USE_PTHREADS=1"
-
-RUN cd /tmp/x264-snapshot-${X264_VERSION} && \
-  emmake make && emmake make install
-
-# Get ffmpeg source.
-RUN cd /tmp/ && \
-  wget http://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.gz && \
-  tar zxf ffmpeg-${FFMPEG_VERSION}.tar.gz && rm ffmpeg-${FFMPEG_VERSION}.tar.gz
+WORKDIR /tmp
+RUN wget -q https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz && \
+  echo "40973d44970dbc83ef302b0609f2e74982be2d85916dd2ee7472d30678a7abe6  ffmpeg-${FFMPEG_VERSION}.tar.xz" | sha256sum -c - && \
+  tar xf ffmpeg-${FFMPEG_VERSION}.tar.xz && rm ffmpeg-${FFMPEG_VERSION}.tar.xz
 
 COPY ./patches/ /tmp/patches/
-RUN cd /tmp/ffmpeg-${FFMPEG_VERSION} && \
-  for patch in /tmp/patches/*.patch; do patch -p1 < "$patch" || exit 1; done
+WORKDIR /tmp/ffmpeg-${FFMPEG_VERSION}
+RUN for patch in /tmp/patches/*.patch; do patch -p1 < "$patch" || exit 1; done
 
-ARG CFLAGS="-s USE_PTHREADS=1 -O3 -I${PREFIX}/include"
-ARG LDFLAGS="$CFLAGS -L${PREFIX}/lib -s INITIAL_MEMORY=1GB"
-
-ARG CACHE_BUST
-
-# Compile ffmpeg with native AAC encoder support
-# Note: We need to be careful with --disable-all flag
-RUN cd /tmp/ffmpeg-${FFMPEG_VERSION} && \
+# Keep compiler and linker features in sync even when comparing scalar and SIMD builds.
+ARG SIMD=-msimd128
+ARG SMALL=--enable-small
+# Preserve the full 0.8.19 input set by default. The smaller set alone is for benchmarks.
+COPY scripts/ffmpeg-inputs.flags /tmp/ffmpeg-inputs.flags
+ARG FULL_INPUTS=1
+RUN echo "$SIMD" > "${PREFIX}-simd" && \
   emconfigure ./configure \
   --prefix=${PREFIX} \
   --target-os=none \
   --arch=x86_32 \
   --enable-cross-compile \
-  --disable-x86asm \
-  --disable-inline-asm \
+  --disable-asm \
+  --disable-pthreads \
   --disable-stripping \
   --disable-programs \
   --disable-doc \
   --disable-debug \
   --disable-autodetect \
   --disable-network \
-  --enable-small \
-  --enable-avcodec \
-  --enable-avformat \
-  --enable-avfilter \
-  --enable-avdevice \
-  --enable-avutil \
-  --enable-swresample \
-  --enable-swscale \
-  --enable-postproc \
-  --enable-demuxer=matroska,mov \
+  --disable-avdevice \
+  --disable-everything \
+  ${SMALL} \
+  $(if [ "$FULL_INPUTS" = 1 ]; then cat /tmp/ffmpeg-inputs.flags; fi) \
+  --enable-demuxer=aac,ac3,aiff,amr,ape,asf,asf_o,ass,av1,avi,caf,dts,dtshd,eac3,flac,flv,live_flv,h263,h264,hevc,ivf,m4v \
+  --enable-demuxer=matroska,mlp,mov,mp3,mpegps,mpegts,mpegtsraw,mpegvideo,mxf,nut,obu,ogg,rawvideo,rm,srt,truehd,tta,vc1,wav \
+  --enable-demuxer=webvtt,wv \
   --enable-muxer=mp4,mov \
-  --enable-decoder=h264,hevc,aac,mp3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,eac3,ac3,subrip,webvtt,movtext,text \
-  --enable-encoder=aac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le \
-  --enable-parser=aac,h264,hevc,ac3 \
+  --enable-decoder=flv,h263,h264,hevc,mjpeg,mpeg1video,mpeg2video,mpeg4,rawvideo,theora,vc1,vp3,vp8,vp9,wmv1,wmv2,wmv3,aac \
+  --enable-decoder=aac_latm,ac3,alac,amrnb,amrwb,ape,dca,eac3,flac,mlp,mp1,mp2,mp3float,mp3,opus,truehd,tta,vorbis,wavpack \
+  --enable-decoder=wmalossless,wmapro,wmav1,wmav2,wmavoice,pcm_alaw,pcm_bluray,pcm_dvd,pcm_f16le,pcm_f24le,pcm_f32be,pcm_f32le \
+  --enable-decoder=pcm_f64be,pcm_f64le,pcm_lxf,pcm_mulaw,pcm_s8,pcm_s8_planar,pcm_s16be,pcm_s16be_planar,pcm_s16le \
+  --enable-decoder=pcm_s16le_planar,pcm_s24be,pcm_s24daud,pcm_s24le,pcm_s24le_planar,pcm_s32be,pcm_s32le,pcm_s32le_planar \
+  --enable-decoder=pcm_s64be,pcm_s64le,pcm_sga,pcm_u8,pcm_u16be,pcm_u16le,pcm_u24be,pcm_u24le,pcm_u32be,pcm_u32le,pcm_vidc \
+  --enable-decoder=adpcm_ima_wav,adpcm_ms,ssa,ass,movtext,subrip,text,webvtt,av1 \
+  --enable-encoder=aac \
+  --enable-parser=aac,aac_latm,ac3,av1,dca,flac,h263,h264,hevc,mjpeg,mlp,mpeg4video,mpegaudio,mpegvideo,opus,png,vc1,vorbis \
+  --enable-parser=vp8,vp9 \
   --enable-filter=aresample,aformat,anull,atempo,volume \
-  --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb \
+  --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,av1_frame_merge,vp9_superframe \
   --enable-protocol=file \
-  --extra-cflags="$CFLAGS" \
-  --extra-cxxflags="$CFLAGS" \
-  --extra-ldflags="$LDFLAGS" \
-  --nm="llvm-nm -g" \
+  --extra-cflags="$SIMD -I${PREFIX}/include" \
+  --extra-ldflags="$SIMD -L${PREFIX}/lib" \
+  --nm="emnm -g" \
   --ar=emar \
   --as=llvm-as \
   --cc="${CC}" \
@@ -92,9 +71,7 @@ RUN cd /tmp/ffmpeg-${FFMPEG_VERSION} && \
   --objcc=emcc \
   --dep-cc=emcc
 
-RUN cd /tmp/ffmpeg-${FFMPEG_VERSION} && \
-  emmake make -j4 && \
-  emmake make install
+RUN emmake make && emmake make install
 
-# the image is the toolchain only: `npm run make-docker` mounts the repo here and runs make
+# The image is the toolchain only. npm run make-docker mounts the repo here.
 WORKDIR /build

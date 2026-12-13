@@ -69,8 +69,9 @@ export const startServer = (port = 0) => new Promise((ready) => {
       const name = url.searchParams.get('name')
       if (!name || name.includes('..')) return res.writeHead(400).end('bad fixture name')
       try {
+        const { size } = statSync(join(FIXTURES, name))
         res.writeHead(200, { 'content-type': 'application/json' })
-        return res.end(JSON.stringify({ length: statSync(join(FIXTURES, name)).size }))
+        return res.end(JSON.stringify({ length: size }))
       } catch {
         return res.writeHead(404).end('{}')
       }

@@ -8,8 +8,8 @@ ffmpeg 7.1 compiled to wasm with emscripten. [src/test.ts](./src/test.ts) is a w
 
 ## What it accepts
 
-Any container ffmpeg can demux: mkv, mp4, mov, webm, avi, mpegts, flv, 3gp and the rest. What decides
-whether a file plays is the **codec**, not the extension.
+The default build retains the FFmpeg 7.1 demuxers from 0.8.19, including mkv, mp4, mov, webm, avi,
+mpegts, flv, ogg, asf and 3gp. Playback depends on the **codecs** in the file.
 
 | | passes through | re-encoded to aac | not playable |
 | --- | --- | --- | --- |
@@ -17,9 +17,10 @@ whether a file plays is the **codec**, not the extension.
 | audio | aac, opus, flac | ac3, eac3, truehd, dts, mp3, vorbis, wma, pcm, … | codecs with no decoder |
 
 Video is never re-encoded, so a codec no browser can decode (mpeg2, mpeg4 part 2, theora, vc1) cannot be
-rescued and `init()` rejects saying so. Audio always can be, and is, so a track the mp4 muxer will not
-carry never costs you the file. Thumbnails have none of these limits: they decode in wasm and hand back
-pixels, so they work on files that cannot be remuxed at all.
+rescued and `init()` rejects saying so. Audio with a decoder can be converted to AAC. Thumbnails
+can decode additional video codecs such as MPEG-2, MPEG-4 Part 2, VC-1 and Theora even when the
+file cannot be remuxed. See [Dockerfile](./Dockerfile) for the video decoder list. Native FFmpeg
+AV1 support here covers remuxing. Software AV1 pixels require a decoder such as libdav1d.
 
 Timestamps are reported relative to the start of the content, so a format whose clock starts elsewhere
 (mpegts) still lines up with a player's timeline. The fragments carry the same times plus 10 s, every track at its
@@ -94,10 +95,9 @@ why. Adding or editing one rebuilds ffmpeg on the next `npm run build`, which to
 `typeof WebAssembly.Suspending === 'function'`. **Both files have to be reachable at `publicPath`**, since
 the choice happens in the browser rather than at build time.
 
-The JSPI build lets the engine switch stacks, so nothing is instrumented: it remuxes the same file in
-549.3ms against the Asyncify build's 641.5ms, and its wasm is 2.2 MB smaller. Chrome and Edge have had JSPI
-since 137 and Firefox since 153; Safari has none, and iOS is Safari whatever the badge says, which is the
-whole reason the Asyncify build still ships.
+Both builds require WebAssembly SIMD and run on a single worker thread without shared memory.
+JSPI lets the engine switch stacks. Asyncify instruments the read path for engines without JSPI.
+The [decode benchmark](./DECODE.md) documents how to compare throughput and binary sizes.
 
 The Chrome-only suite would exercise JSPI and nothing else, so `tests/no-jspi-worker.js` blanks the
 constructor before the worker evaluates and the `without JSPI` tests run the fallback for real. They assert

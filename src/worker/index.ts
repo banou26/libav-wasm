@@ -265,7 +265,7 @@ export type Remuxer = {
  */
 const supportsJSPI = typeof (WebAssembly as { Suspending?: unknown }).Suspending === 'function'
 
-const makeModule = (publicPath: string) =>
+export const makeModule = (publicPath: string) =>
   (supportsJSPI ? WASMModuleJSPI : WASMModule)({
     locateFile: (path: string) => `${publicPath}${path.replace('/dist', '')}`,
     print: (text: string) => console.log(text),

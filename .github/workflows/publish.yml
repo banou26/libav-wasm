@@ -190,7 +190,7 @@ jobs:
           ls -la build
           node -e '
             const { strict: assert } = require("node:assert")
-            const { existsSync, statSync } = require("node:fs")
+            const { existsSync, readFileSync } = require("node:fs")
             const manifest = require("./package.json")
             assert.equal(manifest.name, "libav-wasm")
             assert.equal(manifest.version, process.env.LOCAL, "built version does not match package.json")
@@ -204,9 +204,8 @@ jobs:
             // would catch them missing
             for (const file of ["build/worker.js", "build/libav.wasm", "build/libav-jspi.wasm"]) {
               assert.ok(existsSync(file), `${file} is missing from the build`)
-              // a truncated wasm still exists and still publishes; these are ~9 and ~11 MB
-              const { size } = statSync(file)
-              if (file.endsWith(".wasm")) assert.ok(size > 5_000_000, `${file} is only ${size} bytes`)
+              // A valid slim build can fall below the old 5 MB cutoff.
+              if (file.endsWith(".wasm")) assert.ok(WebAssembly.validate(readFileSync(file)), `${file} is invalid`)
             }
 
             // a file: or link: specifier resolves on this machine and nowhere else

@@ -1,19 +1,3 @@
-	# -pthread \
-	# -s EXPORTED_FUNCTIONS="['_main', '_demux', '_initTransmux']" \
-	# -g4 --source-map-base http://localhost:1234/ \
-	# -s EXTRA_EXPORTED_RUNTIME_METHODS="[cwrap, ccall, getValue, setValue, writeAsciiToMemory]" \
-
-	# -pthread \
-	# -s PROXY_TO_PTHREAD \
-	# -s PTHREAD_POOL_SIZE=1 \
-	# -sEXPORT_NAME=worker \
-
-	# disable for build
-	# -g \
-	# -gsource-map \
-	# --source-map-base http://localhost:1234/dist/ \
-	# -s ASSERTIONS=2 \
-
 DEBUG =
 DEBUG_FLAGS = -g -gsource-map --source-map-base http://localhost:1234/dist/ -s ASSERTIONS=2
 
@@ -26,10 +10,9 @@ DEBUG_FLAGS = -g -gsource-map --source-map-base http://localhost:1234/dist/ -s A
 # unwind: fill_buffer -> AVIOContext.read_packet -> Remuxer::avio_read -> val::await().
 #
 # Each name below is a place that calls a pointer which is never the JS read: av_vlog calls the log
-# callback, buffer_replace and ff_refstruct_unref call free callbacks, ff_get_buffer and
-# ff_get_encode_buffer call get_buffer2, __pthread_once calls an init routine, __vfprintf_internal
-# calls its output sink, ff_tx_init_subtx calls a transform's init. Removing av_vlog alone drops 1077
-# functions, because av_log is called from nearly every function in ffmpeg.
+# callback, buffer_replace and ff_refstruct_unref call free callbacks, ff_get_buffer calls
+# get_buffer2, __vfprintf_internal calls its output sink and ff_tx_init_subtx calls a transform's init.
+# The speed build inlines av_vlog and buffer_replace, so only list them with --enable-small.
 #
 # Measured: instrumented code share 82.6% -> 66.9%, wasm 13139757 -> 11817023 bytes (-10.1%), and a
 # full remux of h264-pcm.mkv 737.7ms -> 634.7ms median over 12 runs (-14.0%, ranges not overlapping).
@@ -55,18 +38,31 @@ DEBUG_FLAGS = -g -gsource-map --source-map-base http://localhost:1234/dist/ -s A
 all: dist/libav.js dist/libav-jspi.js
 
 # a rebuilt image (a new patch in patches/) has to relink both builds, though src/main.cpp did not change
-FFMPEG_LIBS = $(wildcard /opt/ffmpeg/lib/*.a)
+PREFIX ?= /opt/ffmpeg
+FFMPEG_LIBS = $(wildcard $(PREFIX)/lib/*.a)
+SIMD := $(shell cat $(PREFIX)-simd)
+SMALL ?= $(shell grep -l '^CONFIG_SMALL=yes$$' /tmp/ffmpeg-*/ffbuild/config.mak 2>/dev/null)
+ASYNCIFY_REMOVE = '__vfprintf_internal','ff_refstruct_unref','ff_get_buffer','ff_tx_init_subtx'
+ifneq ($(SMALL),)
+ASYNCIFY_REMOVE := 'av_vlog','buffer_replace',$(ASYNCIFY_REMOVE)
+endif
+BENCH_FLAGS = $(if $(BENCH),-DLIBAV_BENCH)
+# Switching between instrumented and normal builds must always relink the glue and wasm together.
+MODE = dist/.mode-$(if $(BENCH),bench,normal)
+$(MODE):
+	mkdir -p dist
+	rm -f dist/.mode-*
+	touch $@
 
 # DYNAMIC_EXECUTION=0: embind otherwise compiles every invoker and emval method caller with `new Function`,
 # which a content security policy without 'unsafe-eval' refuses, and fkn.app serves every app's worker
 # with exactly that policy. 'wasm-unsafe-eval' is all the wasm itself needs.
 COMMON = --bind \
 	-s DYNAMIC_EXECUTION=0 \
-	-Oz \
+	-Oz $(SIMD) $(BENCH_FLAGS) \
 	$(if $(DEBUG),$(DEBUG_FLAGS)) \
-	-L/opt/ffmpeg/lib \
-	-I/opt/ffmpeg/include/ \
-	-I/tmp/ffmpeg-7.1/ \
+	-L$(PREFIX)/lib \
+	-I$(PREFIX)/include/ \
 	-s FILESYSTEM=0 \
 	-s ENVIRONMENT=web \
 	-s INITIAL_MEMORY=125mb \
@@ -74,18 +70,20 @@ COMMON = --bind \
 	-s ALLOW_MEMORY_GROWTH=1 \
 	-s EXPORTED_RUNTIME_METHODS=getExceptionMessage \
 	-s MODULARIZE=1 \
-	-lavcodec -lavformat -lavfilter -lavdevice -lswresample -lswscale -lavutil -lm -lx264
+	-lavcodec -lavformat -lswresample -lswscale -lavutil $(wildcard $(PREFIX)/lib/libdav1d.a) -lm
 
-dist/libav.js: src/main.cpp Makefile $(FFMPEG_LIBS)
+SOURCES = src/main.cpp Makefile $(FFMPEG_LIBS) $(MODE) $(if $(BENCH),tests/decode-bench.hpp)
+
+dist/libav.js: $(SOURCES)
 	mkdir -p dist && \
 	emcc $(COMMON) \
 	-s ASYNCIFY \
-	-s ASYNCIFY_REMOVE="['av_vlog','buffer_replace','__pthread_once','__vfprintf_internal','ff_refstruct_unref','ff_get_buffer','ff_get_encode_buffer','ff_tx_init_subtx']" \
+	-s ASYNCIFY_REMOVE="[$(ASYNCIFY_REMOVE)]" \
 	-fexceptions \
 	-o dist/libav.js \
 	src/main.cpp
 
-dist/libav-jspi.js: src/main.cpp Makefile $(FFMPEG_LIBS)
+dist/libav-jspi.js: $(SOURCES)
 	mkdir -p dist && \
 	emcc $(COMMON) \
 	-s JSPI \

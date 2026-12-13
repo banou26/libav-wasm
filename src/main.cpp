@@ -1636,6 +1636,7 @@ public:
     video_decoder_avcc = avcodec_alloc_context3(video_decoder_avc);
     if (!video_decoder_avcc) return false;
 
+    video_decoder_avcc->thread_count = 1;
     if (avcodec_parameters_to_context(video_decoder_avcc, video_stream->codecpar) < 0
         || avcodec_open2(video_decoder_avcc, video_decoder_avc, nullptr) < 0) {
       avcodec_free_context(&video_decoder_avcc);
@@ -2478,6 +2479,10 @@ private:
     return buf_size;
   }
 };
+
+#ifdef LIBAV_BENCH
+#include "../tests/decode-bench.hpp"
+#endif
 
 EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
   emscripten::register_vector<Attachment>("VectorAttachment");
