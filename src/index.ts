@@ -189,8 +189,8 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
     worker,
     init: () => addTask((abortController) => remuxer.init(wasmRead(abortController))),
     destroy,
-    /** Content time in milliseconds for software video, seconds for passthrough. */
-    seek: (timestamp: number) => addTask(controller => remuxer.seek(wasmRead(controller), software ? timestamp / 1000 : timestamp)),
+    /** Content time in seconds in both passthrough and software modes. */
+    seek: (timestamp: number) => addTask(controller => remuxer.seek(wasmRead(controller), timestamp)),
     /** In software mode, drain readVideo when backpressure is set, then retry. */
     read: () => addTask(controller => remuxer.read(wasmRead(controller)), !software),
     /** Software mode only. Each returned plane owns a separate transferable buffer. */

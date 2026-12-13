@@ -155,7 +155,7 @@ for (const [name, targets, luma] of [
         await Promise.all([r.read(), r.readVideo({ maxFrames: 6, untilMs: 150 })])
         const samples = []
         for (const ms of targets) {
-          const seek = await r.seek(ms)
+          const seek = await r.seek(ms / 1000)
           const batch = await r.readVideo()
           const f = batch.frames[0]
           samples.push({
@@ -185,7 +185,7 @@ test('an audio switch on seek rebuilds the AAC transcoder and advances video gen
       const sizes = []
       for (const stream of [audioStreams[0], audioStreams[1], audioStreams[0]]) {
         await r.setAudioStreamIndex(stream.streamIndex)
-        const chunk = await r.seek(2000)
+        const chunk = await r.seek(2)
         const { frames: [frame] } = await r.readVideo()
         if (frame.generation !== sizes.length + 1 || Math.abs(frame.ptsMs - 2000) > 1) throw new Error('wrong position')
         sizes.push(chunk.data.byteLength)
@@ -244,7 +244,7 @@ test('seek and destroy cancel stalled input without reentering a suspended demux
     try {
       await r.init()
       const video = await stall(true)
-      await r.seek(2100)
+      await r.seek(2.1)
       const { frames: [f] } = await r.readVideo()
       const audio = await stall(false)
       const queued = r.readVideo().catch(err => err.message)
@@ -314,7 +314,7 @@ test('delayed AC3 headers appear only on init and leave the first GOP available'
       const init = await r.init()
       const first = await r.read()
       const batch = await r.readVideo()
-      const sought = await r.seek(3500)
+      const sought = await r.seek(3.5)
       return {
         audio: init.info.output.audioMimeType, firstMs: batch.frames[0].ptsMs,
         boxes: [init, first, sought].map(chunk => window.harness.topBoxes(chunk.data)),
@@ -333,7 +333,7 @@ test('video-only playback seeks out of decoder EOF with no audio muxer', async (
     try {
       await r.init()
       const end = await r.readVideo({ maxFrames: 101 })
-      const seek = await r.seek(1250)
+      const seek = await r.seek(1.25)
       const { frames: [f] } = await r.readVideo()
       return [end.finished, seek.data.byteLength, f.generation, Math.round(f.ptsMs)]
     } finally { await r.destroy() }

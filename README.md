@@ -78,7 +78,7 @@ if (init.hasAudio) {
   // Wait for updateend before appending media from read().
 }
 const { frames, generation } = await session.readVideo({ maxFrames: 3, untilMs: 250 })
-const afterSeek = await session.seek(90_000) // software uses milliseconds, passthrough uses seconds
+const afterSeek = await session.seek(90) // seconds in both modes
 ```
 
 - With no audio, init data is empty and `readVideo()` can drive the whole file. Use `read()`
@@ -91,7 +91,7 @@ const afterSeek = await session.seek(90_000) // software uses milliseconds, pass
   can mean the next frame is at the time limit.
   Plane strides are bytes. Each tightly packed Y, U and V array owns its buffer. Read 10-bit
   samples as little-endian unsigned 16-bit values. Frame metadata overrides the probe.
-- `seek(ms)` returns the first audio chunk and a new `generation`. Discard frames from older
+- `seek(seconds)` returns the first audio chunk and a new `generation`. Discard frames from older
   generations. The decoder prerolls from a keyframe and returns frames starting at the target.
   `setAudioStreamIndex(index)` takes effect on the next seek. A seek or `destroy()` rejects
   outstanding calls with `Cancelled`. Always await `destroy()` when done.
