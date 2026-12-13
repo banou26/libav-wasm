@@ -46,20 +46,13 @@ ASYNCIFY_REMOVE = '__vfprintf_internal','ff_refstruct_unref','ff_get_buffer','ff
 ifneq ($(SMALL),)
 ASYNCIFY_REMOVE := 'av_vlog','buffer_replace',$(ASYNCIFY_REMOVE)
 endif
-BENCH_FLAGS = $(if $(BENCH),-DLIBAV_BENCH)
-# Switching between instrumented and normal builds must always relink the glue and wasm together.
-MODE = dist/.mode-$(if $(BENCH),bench,normal)
-$(MODE):
-	mkdir -p dist
-	rm -f dist/.mode-*
-	touch $@
 
 # DYNAMIC_EXECUTION=0: embind otherwise compiles every invoker and emval method caller with `new Function`,
 # which a content security policy without 'unsafe-eval' refuses, and fkn.app serves every app's worker
 # with exactly that policy. 'wasm-unsafe-eval' is all the wasm itself needs.
 COMMON = --bind \
 	-s DYNAMIC_EXECUTION=0 \
-	-Oz $(SIMD) $(BENCH_FLAGS) \
+	-Oz $(SIMD) \
 	$(if $(DEBUG),$(DEBUG_FLAGS)) \
 	-L$(PREFIX)/lib \
 	-I$(PREFIX)/include/ \
@@ -72,7 +65,7 @@ COMMON = --bind \
 	-s MODULARIZE=1 \
 	-lavcodec -lavformat -lswresample -lswscale -lavutil $(wildcard $(PREFIX)/lib/libdav1d.a) -lm
 
-SOURCES = src/main.cpp Makefile $(FFMPEG_LIBS) $(MODE) $(if $(BENCH),tests/decode-bench.hpp)
+SOURCES = src/main.cpp Makefile $(FFMPEG_LIBS)
 
 dist/libav.js: $(SOURCES)
 	mkdir -p dist && \

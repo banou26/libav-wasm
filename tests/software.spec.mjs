@@ -1,0 +1,381 @@
+import { expect, test } from '@playwright/test'
+import { ensureFixtures } from '../scripts/fixtures.mjs'
+
+test.beforeAll(async () => { await ensureFixtures() })
+
+test.beforeEach(async ({ page }, info) => {
+  await page.goto(info.project.name === 'no-jspi' ? '/?nojspi=1' : '/')
+  await page.waitForFunction(() => window.harnessReady)
+})
+
+test('Hi10P drains reordered frames and appends the audio track alone to MSE', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const r = await window.harness.software('hi10-aac.mkv')
+    const source = new MediaSource()
+    const audio = document.createElement('audio')
+    audio.muted = true
+    const url = URL.createObjectURL(source)
+    try {
+      const init = await r.init()
+      const opened = new Promise(resolve => source.addEventListener('sourceopen', resolve, { once: true }))
+      audio.src = url
+      await opened
+      const sb = source.addSourceBuffer(`audio/mp4; codecs="${init.info.output.audioMimeType}"`)
+      sb.timestampOffset = init.timestampOffset
+      const append = data => new Promise((resolve, reject) => {
+        sb.addEventListener('updateend', resolve, { once: true })
+        sb.addEventListener('error', () => reject(new Error('MSE rejected audio')), { once: true })
+        sb.appendBuffer(data)
+      })
+      await append(init.data)
+      const subtitles = []
+      const chunks = []
+      for (let i = 0; i < 20; ++i) {
+        const chunk = await r.read()
+        if (chunk.data.byteLength) await append(chunk.data)
+        subtitles.push(...chunk.subtitles.map(s => s.content))
+        chunks.push(chunk.pts)
+        if (chunk.finished) break
+      }
+      const limit = await r.readVideo({ maxFrames: 8, untilMs: 300 })
+      const times = []
+      let first
+      let finished = false
+      for (let i = 0; i < 30 && !finished; ++i) {
+        const batch = i === 0 ? limit : await r.readVideo({ maxFrames: 7 })
+        finished = batch.finished
+        if (batch.cancelled || batch.backpressure || batch.frames.length > 7) throw new Error('invalid batch')
+        for (const { y, u, v, ...frame } of batch.frames) {
+          if (!(y instanceof Uint8Array && u instanceof Uint8Array && v instanceof Uint8Array) ||
+              new Set([y.buffer, u.buffer, v.buffer]).size !== 3 ||
+              y.byteLength !== 318 * 238 * 2 || u.byteLength !== 159 * 119 * 2 || v.byteLength !== u.byteLength)
+            throw new Error('incorrect plane ownership or size')
+          const last = plane => new DataView(plane.buffer).getUint16(plane.length - 2, true)
+          if (Math.abs(last(y) - (64 + 80 * Math.floor(times.length / 10))) > 3 ||
+              Math.abs(last(u) - 384) > 3 || Math.abs(last(v) - 640) > 3) throw new Error('incorrect 10-bit pixels')
+          first ??= frame
+          times.push(Math.round(frame.ptsMs))
+        }
+      }
+      return {
+        finished, times, first, limited: limit.frames.length, repeat: await r.readVideo(),
+        meta: init.videoInfo, output: init.info.output, hasAudio: init.hasAudio, subtitles, chunks,
+        buffered: sb.buffered.end(0),
+        hasVideoTrack: new TextDecoder().decode(init.data).includes('vide'),
+      }
+    } finally {
+      audio.removeAttribute('src')
+      audio.load()
+      URL.revokeObjectURL(url)
+      await r.destroy()
+    }
+  })
+  expect(result.meta).toMatchObject({
+    codec: 'h264', width: 318, height: 238, fps: 10, bitDepth: 10, chromaSubsampling: '420',
+    sarNum: 4, sarDen: 3, colorMatrix: 'bt709', colorPrimaries: 'bt709', colorTransfer: 'bt709', colorRange: 'limited',
+  })
+  expect(result.first).toMatchObject({
+    generation: 0, width: 318, height: 238, yStride: 636, uStride: 318, vStride: 318, bitDepth: 10,
+    chromaSubsampling: '420', colorRange: 'limited', colorMatrix: 'bt709', colorPrimaries: 'bt709',
+    colorTransfer: 'bt709', durationMs: 100,
+  })
+  expect(result.limited).toBe(3)
+  expect(result.times).toEqual(Array.from({ length: 80 }, (_, i) => 100 * i))
+  expect(result.finished).toBe(true)
+  expect(result.repeat).toMatchObject({ finished: true, frames: [], cancelled: false, generation: 0 })
+  expect(result.hasAudio).toBe(true)
+  expect(result.hasVideoTrack).toBe(false)
+  expect(result.output).toMatchObject({ mimeType: 'audio/mp4', audioMimeType: 'mp4a.40.2', videoMimeType: '' })
+  expect(result.buffered).toBeGreaterThan(7.9)
+  expect(result.chunks.length).toBeGreaterThan(5)
+  expect(result.chunks[1]).toBeGreaterThan(result.chunks[0])
+  expect(result.subtitles.join(' ')).toContain('first line')
+})
+
+for (const [name, codec, depth, chroma, count] of [
+  ['hevc10-aac.mkv', 'hevc', 10, '420', 300],
+  ['hevc-aac.mkv', 'hevc', 8, '420', 200],
+  ['hevc-rext.mkv', 'hevc', 8, '444', 50],
+  ['mpeg4-dual.mkv', 'mpeg4', 8, '420', 60],
+  ['mpeg2-only.mkv', 'mpeg2video', 8, '422', 100],
+  ['vp9-opus.webm', 'vp9', 8, '420', 200],
+  ['libvpx-only.mkv', 'vp8', 8, '420', 10],
+  ['flv-only.mkv', 'flv1', 8, '420', 10],
+  ['h263-only.mkv', 'h263', 8, '420', 10],
+  ['wmv1-only.mkv', 'wmv1', 8, '420', 10],
+  ['wmv2-only.mkv', 'wmv2', 8, '420', 10],
+]) {
+  test(`${name} decodes through EOF with video driving the demuxer`, async ({ page }) => {
+    const result = await page.evaluate(async name => {
+      const r = await window.harness.software(name)
+      try {
+        const init = await r.init()
+        let frames = 0, finished = false, last = -Infinity
+        for (let i = 0; i < 100 && !finished; ++i) {
+          const batch = await r.readVideo({ maxFrames: 9 })
+          finished = batch.finished
+          for (const f of batch.frames) {
+            if (f.ptsMs <= last) throw new Error('out of order')
+            last = f.ptsMs
+            const b = f.bitDepth === 10 ? 2 : 1
+            const cols = f.chromaSubsampling === '444' ? f.width : f.width / 2
+            const rows = f.chromaSubsampling === '420' ? f.height / 2 : f.height
+            if (f.bitDepth !== init.videoInfo.bitDepth || f.chromaSubsampling !== init.videoInfo.chromaSubsampling ||
+                f.y.length !== f.width * f.height * b || f.u.length !== cols * rows * b || f.v.length !== f.u.length)
+              throw new Error('invalid plane format')
+            ++frames
+          }
+        }
+        const audio = init.hasAudio ? window.harness.topBoxes((await r.read()).data) : []
+        return { frames, finished, audio, video: init.videoInfo, hasAudio: init.hasAudio, bytes: init.data.byteLength }
+      } finally { await r.destroy() }
+    }, name)
+    expect(result.video).toMatchObject({ codec, bitDepth: depth, chromaSubsampling: chroma })
+    expect(result.frames).toBe(count)
+    expect(result.finished).toBe(true)
+    if (name.endsWith('-only.mkv')) expect(result).toMatchObject({ hasAudio: false, bytes: 0 })
+    else expect(result.audio).toContain('moof')
+  })
+}
+
+test('a thumbnail probe identifies MPEG-4 Part 2 without opening a muxer', async ({ page }) => {
+  const result = await page.evaluate(() => window.harness.probe('mpeg4-dual.mkv'))
+  expect(result).toMatchObject({ videoMimeType: '', videoInfo: { codec: 'mpeg4', width: 320, height: 240 } })
+})
+
+for (const [name, targets, luma] of [
+  ['hi10-aac.mkv', [6350, 2350], [544, 224]],
+  ['h264-aac.ts', [12350, 4350], [125, 52]],
+]) {
+  test(`${name} seeks both ways on the content clock and discards queued frames`, async ({ page }) => {
+    const samples = await page.evaluate(async ({ name, targets }) => {
+      const r = await window.harness.software(name)
+      try {
+        await r.init()
+        await Promise.all([r.read(), r.readVideo({ maxFrames: 6, untilMs: 150 })])
+        const samples = []
+        for (const ms of targets) {
+          const seek = await r.seek(ms)
+          const batch = await r.readVideo()
+          const f = batch.frames[0]
+          samples.push({
+            pts: Math.round(f.ptsMs), gen: [seek.generation, batch.generation, f.generation],
+            y: f.bitDepth === 10 ? new DataView(f.y.buffer).getUint16(0, true) : f.y[0],
+            boxes: window.harness.topBoxes(seek.data),
+          })
+        }
+        return samples
+      } finally { await r.destroy() }
+    }, { name, targets })
+    samples.forEach(({ pts, gen, y, boxes }, i) => {
+      expect(gen).toEqual([i + 1, i + 1, i + 1])
+      expect(pts).toBe(targets[i] + 50)
+      expect(Math.abs(y - luma[i])).toBeLessThanOrEqual(3)
+      expect(boxes).toContain('moof')
+      expect(boxes).not.toContain('moov')
+    })
+  })
+}
+
+test('an audio switch on seek rebuilds the AAC transcoder and advances video generation', async ({ page }) => {
+  const sizes = await page.evaluate(async () => {
+    const r = await window.harness.software('mpeg4-dual.mkv')
+    try {
+      const { audioStreams } = await r.init()
+      const sizes = []
+      for (const stream of [audioStreams[0], audioStreams[1], audioStreams[0]]) {
+        await r.setAudioStreamIndex(stream.streamIndex)
+        const chunk = await r.seek(2000)
+        const { frames: [frame] } = await r.readVideo()
+        if (frame.generation !== sizes.length + 1 || Math.abs(frame.ptsMs - 2000) > 1) throw new Error('wrong position')
+        sizes.push(chunk.data.byteLength)
+      }
+      return sizes
+    } finally { await r.destroy() }
+  })
+  expect(sizes[0]).toBeGreaterThan(1000)
+  expect(sizes[1]).toBeGreaterThan(sizes[0] * 1.5)
+  expect(sizes[2]).toBe(sizes[0])
+})
+
+test('backpressure retains the packet at the video queue boundary', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const r = await window.harness.software('raw-queue.nut')
+    try {
+      await r.init()
+      const blocked = await r.read()
+      let count = 0, finished = false
+      for (let i = 0; i < 20 && !finished; ++i) {
+        const batch = await r.readVideo({ maxFrames: 6 })
+        count += batch.frames.length
+        finished = batch.finished
+      }
+      return { blocked: blocked.backpressure, count, finished, audioDone: (await r.read()).finished }
+    } finally { await r.destroy() }
+  })
+  expect(result).toEqual({ blocked: true, count: 75, finished: true, audioDone: true })
+})
+
+test('seek and destroy cancel stalled input without reentering a suspended demuxer', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', msg => { if (/demux\.c|Assertion|Aborted/.test(msg.text())) errors.push(msg.text()) })
+  const result = await page.evaluate(async () => {
+    const bytes = await (await fetch('/media?name=mpeg4-dual.mkv')).arrayBuffer()
+    let hold
+    const r = await window.harness.software('mpeg4-dual.mkv', {
+      bufferSize: 4096,
+      read: async (offset, size) => {
+        if (hold) { hold(); return new Promise(() => {}) }
+        return bytes.slice(offset, offset + size)
+      },
+    })
+    const stall = async video => {
+      const held = new Promise(resolve => { hold = resolve })
+      for (let i = 0; i < 100; ++i) {
+        const pending = (video ? r.readVideo() : r.read()).then(() => null, err => err.message)
+        if (await Promise.race([pending.then(() => false), held.then(() => true)])) {
+          hold = null
+          return { pending }
+        }
+      }
+      throw new Error('never reached input')
+    }
+    try {
+      await r.init()
+      const video = await stall(true)
+      await r.seek(2100)
+      const { frames: [f] } = await r.readVideo()
+      const audio = await stall(false)
+      const queued = r.readVideo().catch(err => err.message)
+      await r.destroy()
+      return [await video.pending, Math.round(f.ptsMs), await audio.pending, await queued]
+    } finally { await r.destroy() }
+  })
+  expect(result).toEqual(['Cancelled', 2100, 'Cancelled', 'Cancelled'])
+  expect(errors).toEqual([])
+})
+
+test('Theora decodes and Vorbis transcodes even with no passthrough codecs', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const r = await window.harness.software('theora-vorbis.ogv', { audioCodecs: [] })
+    try {
+      const init = await r.init()
+      const { frames } = await r.readVideo()
+      const audio = await r.read()
+      return {
+        codec: init.videoInfo.codec, width: frames[0].width,
+        audio: init.info.output.audioMimeType, boxes: window.harness.topBoxes(audio.data),
+      }
+    } finally { await r.destroy() }
+  })
+  expect(result).toMatchObject({ codec: 'theora', width: 320, audio: 'mp4a.40.2' })
+  expect(result.boxes).toContain('moof')
+})
+
+test('the worker transfers all three buffers and detaches them on send', async ({ page }) => {
+  const transfers = []
+  page.on('console', msg => {
+    if (msg.text().startsWith('planes moved ')) transfers.push(msg.text())
+  })
+  const sizes = await page.evaluate(async () => {
+    const entry = new URL(location.search ? '/no-jspi-worker.js' : '/build/worker.js', location)
+    const workerUrl = URL.createObjectURL(new Blob([`
+      for (const target of [globalThis, MessagePort.prototype]) {
+        const post = target.postMessage
+        target.postMessage = function (message, options) {
+          const list = Array.isArray(options) ? options : options?.transfer ?? []
+          const buffers = list.filter(x => x instanceof ArrayBuffer)
+          const sizes = buffers.map(b => b.byteLength)
+          post.apply(this, arguments)
+          if (buffers.length === 3 && buffers.every(b => b.byteLength === 0))
+            console.log('planes moved ' + sizes.sort().join(','))
+        }
+      }
+      await import('${entry}')
+    `], { type: 'text/javascript' }))
+    const r = await window.harness.software('hi10-aac.mkv', { workerUrl, publicPath: location.origin + '/build/' })
+    try {
+      await r.init()
+      const { frames: [f] } = await r.readVideo()
+      return [f.y, f.u, f.v].map(p => p.byteLength).sort().join(',')
+    } finally {
+      await r.destroy()
+      URL.revokeObjectURL(workerUrl)
+    }
+  })
+  expect(transfers).toContain('planes moved ' + sizes)
+})
+
+test('delayed AC3 headers appear only on init and leave the first GOP available', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const r = await window.harness.software('h264-ac3.mkv', { audioCodecs: ['ac3'] })
+    try {
+      const init = await r.init()
+      const first = await r.read()
+      const batch = await r.readVideo()
+      const sought = await r.seek(3500)
+      return {
+        audio: init.info.output.audioMimeType, firstMs: batch.frames[0].ptsMs,
+        boxes: [init, first, sought].map(chunk => window.harness.topBoxes(chunk.data)),
+      }
+    } finally { await r.destroy() }
+  })
+  expect(result.audio).toBe('ac-3')
+  expect(result.firstMs).toBe(0)
+  expect(result.boxes[0]).toEqual(['ftyp', 'moov'])
+  for (const boxes of result.boxes.slice(1)) expect(boxes).toEqual(['moof', 'mdat'])
+})
+
+test('video-only playback seeks out of decoder EOF with no audio muxer', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const r = await window.harness.software('mpeg2-only.mkv')
+    try {
+      await r.init()
+      const end = await r.readVideo({ maxFrames: 101 })
+      const seek = await r.seek(1250)
+      const { frames: [f] } = await r.readVideo()
+      return [end.finished, seek.data.byteLength, f.generation, Math.round(f.ptsMs)]
+    } finally { await r.destroy() }
+  })
+  expect(result).toEqual([true, 0, 1, 1280])
+})
+
+test('a refused AAC layout uses the stereo transcoder through its final fragment', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const r = await window.harness.software('h264-aac51-pce.mkv', { audioCodecs: ['aac'] })
+    try {
+      const init = await r.init()
+      let end = 0, finished = false
+      for (let n = 0; n < 120 && !finished; ++n) {
+        const chunk = await r.read()
+        finished = chunk.finished
+        if (chunk.duration) end = chunk.pts + chunk.duration
+      }
+      const header = new Uint8Array(init.data)
+      const entry = header.findIndex((_, at) => String.fromCharCode(...header.subarray(at, at + 4)) === 'mp4a')
+      const channels = new DataView(init.data).getUint16(entry + 20)
+      return { end, duration: init.info.input.duration, finished, channels }
+    } finally { await r.destroy() }
+  })
+  expect(result.finished).toBe(true)
+  expect(result.channels).toBe(2)
+  expect(Math.abs(result.end - result.duration)).toBeLessThan(0.05)
+})
+
+test('invalid requests leave the software playback cursor intact', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const r = await window.harness.software('hi10-aac.mkv')
+    try {
+      await r.init()
+      const errors = []
+      for (const request of [() => r.readVideo({ maxFrames: 0 }), () => r.readKeyframe(6)]) {
+        try { await request() } catch (error) { errors.push(error.message) }
+      }
+      return { errors, pts: (await r.readVideo()).frames[0].ptsMs }
+    } finally { await r.destroy() }
+  })
+  expect(result.errors[0]).toContain('Invalid video read limits')
+  expect(result.errors[1]).toContain('makeThumbnailer')
+  expect(result.pts).toBe(0)
+})

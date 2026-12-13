@@ -57,6 +57,51 @@ const TWO_EDITIONS = [
  */
 export const FIXTURES = [
   {
+    name: 'hi10-aac.mkv',
+    why: '10-bit plane padding, B-frame drain, explicit colour and a non-square pixel aspect ratio',
+    seconds: 8,
+    subtitles: 'subrip',
+    inputs: inputs('318x238'),
+    args: [
+      '-vf', "format=yuv420p10le,geq=lum='64+80*floor(T)':cb=384:cr=640,setsar=4/3",
+      '-c:v', 'libx264', '-preset', 'veryfast', '-g', '20', '-bf', '3', '-sc_threshold', '0',
+      '-pix_fmt', 'yuv420p10le', '-colorspace', 'bt709', '-color_primaries', 'bt709',
+      '-color_trc', 'bt709', '-x264-params', 'colorprim=bt709:transfer=bt709:colormatrix=bt709', '-color_range', 'tv', '-c:a', 'aac',
+    ],
+  },
+  {
+    name: 'mpeg4-dual.mkv',
+    why: 'a non-MSE video track and two distinct audio paths for switching on seek',
+    seconds: 6,
+    inputs: inputs(),
+    maps: ['-map', '0:v', '-map', '1:a', '-map', '1:a'],
+    args: [...encode(), '-c:v', 'mpeg4', '-pix_fmt', 'yuv420p', '-c:a:0', 'aac', '-c:a:1', 'pcm_s16le'],
+  },
+  {
+    name: 'mpeg2-only.mkv',
+    why: 'a video-only file with full-height chroma and reordered frames',
+    seconds: 4,
+    inputs: inputs('318x238', 25),
+    maps: ['-map', '0:v'],
+    args: [...encode(25), '-c:v', 'mpeg2video', '-bf', '2', '-pix_fmt', 'yuv422p'],
+  },
+  ...['libvpx', 'flv', 'h263', 'wmv1', 'wmv2'].map(encoder => ({
+    name: `${encoder}-only.mkv`,
+    why: 'exercise software decoders outside the mp4 passthrough list',
+    seconds: 1,
+    inputs: inputs('176x144'),
+    maps: ['-map', '0:v'],
+    args: ['-c:v', encoder, '-pix_fmt', 'yuv420p'],
+  })),
+  {
+    name: 'raw-queue.nut',
+    why: 'more than 32 MiB of raw packets, forcing read to yield to readVideo',
+    seconds: 3,
+    inputs: inputs('640x480', 25),
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'rawvideo', '-pix_fmt', 'yuv420p'],
+  },
+  {
     name: 'h264-aac.mkv',
     why: 'baseline remux, thumbnails and seeking',
     seconds: 60,

@@ -1,20 +1,72 @@
-import { expose } from 'osra'
+import { expose, transfer } from 'osra'
 
 // @ts-ignore
 import WASMModule from 'libav'
 // @ts-ignore
 import WASMModuleJSPI from 'libav-jspi'
 
+/** FFmpeg colour names (including "unknown" for unspecified values) and visible pixel dimensions. */
+type VideoFormat = {
+  width: number
+  height: number
+  bitDepth: number
+  chromaSubsampling: '420' | '422' | '444'
+  colorRange: 'limited' | 'full'
+  colorMatrix: string
+  colorPrimaries: string
+  colorTransfer: string
+}
+
+/** Input probe. Codec is the FFmpeg name, duration is in seconds and SAR is pixel aspect ratio.
+ * Unknown duration, fps or bit depth is zero. A decoded frame can override the probe. */
+export type VideoInfo = VideoFormat & {
+  codec: string
+  fps: number
+  sarNum: number
+  sarDen: number
+  duration: number
+}
+
+/** Each plane owns its storage. Strides count bytes. Ten-bit samples are little-endian uint16. */
+export type DecodedVideoFrame = VideoFormat & {
+  bitDepth: 8 | 10
+  y: Uint8Array<ArrayBuffer>
+  u: Uint8Array<ArrayBuffer>
+  v: Uint8Array<ArrayBuffer>
+  yStride: number
+  uStride: number
+  vStride: number
+  ptsMs: number
+  durationMs: number
+  generation: number
+}
+
+/** Read up to maxFrames (default 1) before the exclusive content time untilMs. */
+export type ReadVideoOptions = { maxFrames?: number, untilMs?: number }
+
+/** A seek increments generation. On backpressure, consume read() before requesting more video. */
+export type ReadVideoResult = {
+  frames: DecodedVideoFrame[]
+  finished: boolean
+  cancelled: boolean
+  generation: number
+  backpressure: boolean
+}
+
+type FrameInfo = Omit<DecodedVideoFrame, 'y' | 'u' | 'v' | 'yStride' | 'uStride' | 'vStride'>
+type FrameBuffers = Omit<DecodedVideoFrame, 'y' | 'u' | 'v'> & { y: ArrayBuffer, u: ArrayBuffer, v: ArrayBuffer }
+type EmitFrame = (info: FrameInfo, y: number, u: number, v: number, ys: number, us: number, vs: number) => boolean
+
 export type RemuxerInstanceSubtitleFragment =
   | {
-    isHeader: true
+    isHeader: boolean
     streamIndex: number
-    data: Uint8Array
+    data: string
     format: string[]
     language: string
     title: string
-    start: string
-    end: string
+    start: number
+    end: number
   }
 
 export type SubtitleFragment =
@@ -49,6 +101,7 @@ export interface ThumbnailReadResult {
 
 /** what the thumbnail path needs from a file: no muxer, no encoder, no stream map */
 export interface ThumbnailInitResult {
+  videoInfo: VideoInfo
   duration: number
   videoMimeType: string
   videoExtradata: WASMVector<number>
@@ -99,6 +152,7 @@ export type AudioStream = {
 }
 
 export type RemuxerInstanceOptions = {
+  video: 'passthrough' | 'software'
   resolvedPromise: Promise<void>
   length: number
   bufferSize: number
@@ -116,6 +170,21 @@ type WASMReadFunction = (offset: number, size: number) => Promise<{
   resolved: Uint8Array
   rejected: boolean
 }>
+
+type WasmChunk = {
+  data: Uint8Array
+  subtitles: WASMVector<RemuxerInstanceSubtitleFragment>
+  offset: number
+  pts: number
+  duration: number
+  cancelled: boolean
+  finished: boolean
+  generation: number
+  backpressure: boolean
+  clampedAudioDts: number
+  clampedVideoDts: number
+}
+type Chunk = Omit<WasmChunk, 'data' | 'subtitles'> & { data: ArrayBuffer, subtitles: SubtitleFragment[] }
 
 export interface RemuxerInstance {
   new(options: RemuxerInstanceOptions): RemuxerInstance
@@ -143,31 +212,14 @@ export interface RemuxerInstance {
       }
     }
     videoExtradata: WASMVector<number>
+    hasAudio: boolean
+    videoInfo: VideoInfo
     timestampOffset: number
   }>
-  destroy: () => void
-  seek: (read: WASMReadFunction, timestamp: number) => Promise<{
-    data: Uint8Array
-    subtitles: WASMVector<RemuxerInstanceSubtitleFragment>
-    offset: number
-    pts: number
-    duration: number
-    cancelled: boolean
-    finished: boolean
-    clampedAudioDts: number
-    clampedVideoDts: number
-  }>
-  read: (read: WASMReadFunction) => Promise<{
-    data: Uint8Array
-    subtitles: WASMVector<RemuxerInstanceSubtitleFragment>
-    offset: number
-    pts: number
-    duration: number
-    cancelled: boolean
-    finished: boolean
-    clampedAudioDts: number
-    clampedVideoDts: number
-  }>
+  delete: () => void
+  readVideo: (read: WASMReadFunction, maxFrames: number, untilMs: number, emit: EmitFrame) => Promise<Omit<ReadVideoResult, 'frames'>>
+  seek: (read: WASMReadFunction, timestamp: number) => Promise<WasmChunk>
+  read: (read: WASMReadFunction) => Promise<WasmChunk>
   initThumbnail: (read: WASMReadFunction) => Promise<ThumbnailInitResult>
   readKeyframe: (read: WASMReadFunction, timestamp: number) => Promise<ThumbnailReadResult>
   decodeKeyframe: (read: WASMReadFunction, timestamp: number, width: number, height: number) => Promise<ThumbnailDecodeResult>
@@ -178,6 +230,7 @@ export type Remuxer = {
   new(options: RemuxerInstanceOptions): RemuxerInstance
   initThumbnail: (read: WASMReadFunction) => Promise<{
     duration: number
+    videoInfo: VideoInfo
     videoMimeType: string
     videoExtradata: ArrayBuffer
     indexes: Index[]
@@ -206,6 +259,8 @@ export type Remuxer = {
     chapters: Chapter[]
     indexes: Index[]
     videoExtradata: ArrayBuffer
+    hasAudio: boolean
+    videoInfo: VideoInfo
     /**
      * What the SourceBuffer's timestampOffset is set to, once, before the first append: every fragment, at load and
      * after any seek, carries each track's content time minus this.
@@ -213,28 +268,8 @@ export type Remuxer = {
     timestampOffset: number
   }>
   destroy: () => void
-  seek: (read: WASMReadFunction, timestamp: number) => Promise<{
-    data: ArrayBuffer
-    subtitles: SubtitleFragment[]
-    offset: number
-    pts: number
-    duration: number
-    cancelled: boolean
-    finished: boolean
-    clampedAudioDts: number
-    clampedVideoDts: number
-  }>
-  read: (read: WASMReadFunction) => Promise<{
-    data: ArrayBuffer
-    subtitles: SubtitleFragment[]
-    offset: number
-    pts: number
-    duration: number
-    cancelled: boolean
-    finished: boolean
-    clampedAudioDts: number
-    clampedVideoDts: number
-  }>
+  seek: (read: WASMReadFunction, timestamp: number) => Promise<Chunk>
+  read: (read: WASMReadFunction) => Promise<Chunk>
   readKeyframe: (read: WASMReadFunction, timestamp: number) => Promise<{
     data: ArrayBuffer
     pts: number
@@ -265,7 +300,7 @@ export type Remuxer = {
  */
 const supportsJSPI = typeof (WebAssembly as { Suspending?: unknown }).Suspending === 'function'
 
-export const makeModule = (publicPath: string) =>
+const makeModule = (publicPath: string) =>
   (supportsJSPI ? WASMModuleJSPI : WASMModule)({
     locateFile: (path: string) => `${publicPath}${path.replace('/dist', '')}`,
     print: (text: string) => console.log(text),
@@ -282,11 +317,27 @@ type WASMVector<T> = {
 // reading one without deleting it leaks that copy for the life of the session. Copying out first and then
 // deleting is the only shape that is safe on the cancel paths too, which fire on every scrub.
 const vectorToArray = <T>(vector: WASMVector<T>) => {
-  const array = Array(vector.size())
-    .fill(undefined)
-    .map((_, index) => vector.get(index))
-  vector.delete()
-  return array
+  try {
+    return Array.from({ length: vector.size() }, (_, index) => vector.get(index))
+  } finally {
+    vector.delete()
+  }
+}
+
+const copyChunk = ({ data, subtitles, ...chunk }: WasmChunk) => {
+  if (chunk.cancelled) {
+    subtitles.delete()
+    throw new Error('Cancelled')
+  }
+  const buffer = new Uint8Array(data).buffer
+  return {
+    ...chunk,
+    data: buffer,
+    subtitles: vectorToArray(subtitles).map(({ isHeader, data, ...subtitle }) => {
+      if (isHeader) throw new Error('Subtitle type is header')
+      return { ...subtitle, type: 'dialogue', content: data }
+    }),
+  }
 }
 
 /**
@@ -331,9 +382,10 @@ const withReadableErrors = <T extends object>(module: EmscriptenModule, instance
 
 const resolvers = {
   makeRemuxer: async (
-    { publicPath, length, bufferSize, audioStreamIndex, audioCodecs }:
+    { publicPath, length, bufferSize, audioStreamIndex, audioCodecs, video }:
     {
       publicPath: string
+      video: 'passthrough' | 'software'
       length: number
       bufferSize: number
       audioStreamIndex?: number
@@ -343,10 +395,11 @@ const resolvers = {
   ) => {
     // this module should not be destructured as the HEAPU8 variable changes if the heap needs to grow
     const module = await makeModule(publicPath)
-    const _remuxer = withReadableErrors(module, new module.Remuxer({ resolvedPromise: Promise.resolve(), length, bufferSize, audioStreamIndex, audioCodecs }))
+    const _remuxer = withReadableErrors(module, new module.Remuxer({ video, resolvedPromise: Promise.resolve(), length, bufferSize, audioStreamIndex, audioCodecs }))
     const remuxer = {
       initThumbnail: (read) => _remuxer.initThumbnail(read).then((result: ThumbnailInitResult) => ({
         duration: result.duration,
+        videoInfo: result.videoInfo,
         videoMimeType: result.videoMimeType,
         videoExtradata: new Uint8Array(vectorToArray(result.videoExtradata)).buffer,
         indexes: vectorToArray(result.indexes).map(({ index, timestamp, pos }) => ({ index, timestamp, pos })),
@@ -357,6 +410,8 @@ const resolvers = {
         return {
           data: typedArray.buffer,
           timestampOffset: result.timestampOffset,
+          videoInfo: result.videoInfo,
+          hasAudio: result.hasAudio,
           videoExtradata: new Uint8Array(vectorToArray(result.videoExtradata)).buffer,
           attachments: vectorToArray(result.attachments).map(attachment => {
             const data = new Uint8Array(module.HEAPU8.buffer, attachment.ptr, attachment.size)
@@ -368,11 +423,10 @@ const resolvers = {
             }
           }),
           subtitles: vectorToArray(result.subtitles).map((_subtitle) => {
-            if (!_subtitle.isHeader) throw new Error('Subtitle type is not header')
             const { isHeader, data, ...subtitle } = _subtitle
             return {
               ...subtitle,
-              type: 'header',
+              type: isHeader ? 'header' : 'dialogue',
               content: data
             }
           }),
@@ -410,55 +464,9 @@ const resolvers = {
           }
         }
       }),
-      destroy: () => _remuxer.destroy(),
-      seek: (read, timestamp) => _remuxer.seek(read, timestamp).then(result => {
-        if (result.cancelled) { result.subtitles.delete(); throw new Error('Cancelled') }
-        const typedArray = new Uint8Array(result.data.byteLength)
-        typedArray.set(result.data)
-        return {
-          data: typedArray.buffer,
-          subtitles: vectorToArray(result.subtitles).map((_subtitle) => {
-            if (_subtitle.isHeader) throw new Error('Subtitle type is header')
-            const { isHeader, data, ...subtitle } = _subtitle
-            return {
-              ...subtitle,
-              type: 'dialogue',
-              content: data
-            }
-          }),
-          offset: result.offset,
-          pts: result.pts,
-          duration: result.duration,
-          cancelled: result.cancelled,
-          finished: result.finished,
-          clampedAudioDts: result.clampedAudioDts,
-          clampedVideoDts: result.clampedVideoDts
-        }
-      }),
-      read: (read) => _remuxer.read(read).then(result => {
-        if (result.cancelled) { result.subtitles.delete(); throw new Error('Cancelled') }
-        const typedArray = new Uint8Array(result.data.byteLength)
-        typedArray.set(result.data)
-        return {
-          data: typedArray.buffer,
-          subtitles: vectorToArray(result.subtitles).map((_subtitle) => {
-            if (_subtitle.isHeader) throw new Error('Subtitle type is header')
-            const { isHeader, data, ...subtitle } = _subtitle
-            return {
-              ...subtitle,
-              type: 'dialogue',
-              content: data
-            }
-          }),
-          offset: result.offset,
-          pts: result.pts,
-          duration: result.duration,
-          cancelled: result.cancelled,
-          finished: result.finished,
-          clampedAudioDts: result.clampedAudioDts,
-          clampedVideoDts: result.clampedVideoDts
-        }
-      }),
+      destroy: () => _remuxer.delete(),
+      seek: (read, timestamp) => _remuxer.seek(read, timestamp).then(copyChunk),
+      read: read => _remuxer.read(read).then(copyChunk),
       readKeyframe: (read, timestamp) =>
         _remuxer.readKeyframe(read, timestamp)
           .then(result => {
@@ -543,11 +551,24 @@ const resolvers = {
       if (useWebCodecs) decoderConfig = swConfig
     }
 
+    // Track selection may arrive while wasm is suspended in a range read.
+    // Enter the module only when the serialized init or seek applies it.
+    let pendingAudioIndex: number | undefined
+    const applyAudioIndex = () => {
+      if (pendingAudioIndex === undefined) return
+      remuxer.setAudioStreamIndex(pendingAudioIndex)
+      pendingAudioIndex = undefined
+    }
+
     return {
-      destroy: async () => remuxer.destroy(),
+      destroy: async () => {
+        if (videoDecoder && videoDecoder.state !== 'closed') videoDecoder.close()
+        remuxer.destroy()
+      },
       init: async (read: ReadFunction) => {
+        applyAudioIndex()
         const initResult = await remuxer.init(readToWasmRead(read))
-        await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata)
+        if (video !== 'software') await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata)
         return initResult
       },
       initThumbnail: async (read: ReadFunction) => {
@@ -555,9 +576,42 @@ const resolvers = {
         await chooseDecoder(initResult.videoMimeType, initResult.videoExtradata)
         return initResult
       },
-      seek: (read: ReadFunction, timestamp: number) => remuxer.seek(readToWasmRead(read), timestamp),
+      seek: (read: ReadFunction, timestamp: number) => {
+        applyAudioIndex()
+        return remuxer.seek(readToWasmRead(read), timestamp)
+      },
       read: (read: ReadFunction) => remuxer.read(readToWasmRead(read)),
-      setAudioStreamIndex: async (index: number) => remuxer.setAudioStreamIndex(index),
+      readVideo: async (read: ReadFunction, { maxFrames = 1, untilMs = Infinity }: ReadVideoOptions) => {
+        if (!Number.isSafeInteger(maxFrames) || maxFrames <= 0 || maxFrames > 0x7fffffff || Number.isNaN(untilMs))
+          throw new RangeError('Invalid video read limits')
+        const frames: FrameBuffers[] = []
+        let batchBytes = 0
+        const emit: EmitFrame = (info, y, u, v, ys, us, vs) => {
+          const bytes = info.bitDepth === 10 ? 2 : 1
+          const yStride = info.width * bytes
+          const uStride = info.chromaSubsampling === '444' ? yStride : Math.ceil(info.width / 2) * bytes
+          const rows = info.chromaSubsampling === '420' ? Math.ceil(info.height / 2) : info.height
+          const heap = module.HEAPU8
+          const plane = (ptr: number, stride: number, width: number, height: number) => {
+            const out = new Uint8Array(width * height)
+            if (stride === width) out.set(heap.subarray(ptr, ptr + out.length))
+            else for (let row = 0; row < height; ++row, ptr += stride)
+              out.set(heap.subarray(ptr, ptr + width), row * width)
+            return transfer(out.buffer)
+          }
+          frames.push({
+            ...info, yStride, uStride, vStride: uStride,
+            y: plane(y, ys, yStride, info.height),
+            u: plane(u, us, uStride, rows),
+            v: plane(v, vs, uStride, rows),
+          })
+          batchBytes += yStride * info.height + 2 * uStride * rows
+          return batchBytes >= 32 * 1024 * 1024
+        }
+        const result = await _remuxer.readVideo(readToWasmRead(read), maxFrames, untilMs, emit)
+        return { ...result, frames }
+      },
+      setAudioStreamIndex: async (index: number) => { pendingAudioIndex = index },
       readKeyframe: async (read: ReadFunction, timestamp: number) => {
         // libav decodes and scales the keyframe itself whenever WebCodecs cannot do it CORRECTLY: either
         // it is absent entirely (Firefox for Android) or it only offers a hardware decoder for this codec,

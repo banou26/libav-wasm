@@ -1,6 +1,6 @@
 import PQueue from 'p-queue'
-import type { Resolvers } from './worker'
-import type { SubtitleFragment } from './worker'
+import type { Resolvers, ReadVideoOptions, ReadVideoResult } from './worker'
+export type { DecodedVideoFrame, ReadVideoOptions, ReadVideoResult, VideoInfo } from './worker'
 
 import { MediaSource } from '@banou/ponyfill/media-source'
 import { expose, transfer } from 'osra'
@@ -52,6 +52,8 @@ export type MakeTransmuxerOptions = {
   length: number
   /** how much the demuxer reads ahead; defaults to 2.5 MB for a remuxer and 1 MB for a thumbnailer */
   bufferSize?: number
+  /** Default passthrough muxes video. Software decodes YUV via readVideo and muxes audio alone. */
+  video?: 'passthrough' | 'software'
   /** Input stream index of the audio track to mux; defaults to the first audio stream */
   audioStreamIndex?: number
   /**
@@ -71,15 +73,16 @@ export type MakeTransmuxerOptions = {
   audioCodecs?: string[]
 }
 
-const abortSignalToPromise = (abortSignal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    if (abortSignal.aborted) {
-      return reject()
-    }
-    abortSignal.addEventListener('abort', () => {
-      reject()
-    })
+const withAbort = async <T>(signal: AbortSignal, task: Promise<T>): Promise<T> => {
+  let abort: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(new Error('Cancelled'))
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort)
   })
+  try { return await Promise.race([task, cancelled]) }
+  finally { signal.removeEventListener('abort', abort!) }
+}
 
 /**
  * The worker, the wasm instance and the serialized task queue that both public entry points share.
@@ -96,6 +99,7 @@ const makeSession = async ({
   bufferSize,
   audioStreamIndex,
   audioCodecs,
+  video = 'passthrough',
   transferReads = true
 }: MakeTransmuxerOptions & { bufferSize: number }) => {
   const worker = new Worker(workerUrl, workerOptions)
@@ -107,6 +111,7 @@ const makeSession = async ({
     length,
     bufferSize,
     audioStreamIndex,
+    video,
     audioCodecs: audioCodecs ?? supportedAudioCodecs()
   })
 
@@ -131,56 +136,44 @@ const makeSession = async ({
     )
   }
 
-  const wasmRead = (abortController: AbortController) => (offset: number, size: number) => {
-    if (abortController.signal.aborted) return Promise.resolve({ resolved: new Uint8Array(0).buffer, rejected: true })
-    return Promise.race([
-      read(Number(offset), Number(size))
-        .then(
-          buffer => {
-            warnIfDetached(buffer, Number(offset))
-            const owned = new Uint8Array(buffer).buffer
-            return { resolved: transferReads ? transfer(owned) : owned, rejected: false }
-          },
-          () => ({ resolved: new Uint8Array(0).buffer, rejected: true })
-        ),
-      abortSignalToPromise(abortController.signal)
-        .then(
-          () => ({ resolved: new Uint8Array(0).buffer, rejected: true }),
-          () => ({ resolved: new Uint8Array(0).buffer, rejected: true })
-        )
-    ])
+  const wasmRead = ({ signal }: AbortController) => async (offset: number, size: number) => {
+    const failed = { resolved: new ArrayBuffer(0), rejected: true }
+    if (signal.aborted) return failed
+    try {
+      const buffer = await withAbort(signal, read(Number(offset), Number(size)))
+      warnIfDetached(buffer, Number(offset))
+      const owned = new Uint8Array(buffer).buffer
+      return { resolved: transferReads ? transfer(owned) : owned, rejected: false }
+    } catch { return failed }
   }
 
-  let abortControllers: AbortController[] = []
+  const controllers = new Set<AbortController>()
+  let destroying: Promise<void> | undefined
 
-  const addTask = <T extends (abortController: AbortController) => Promise<any>>(func: T) => {
-    const currentAbortControllers = [...abortControllers]
-    abortControllers = []
-    queue.clear()
-    currentAbortControllers.forEach(abortController => abortController.abort())
-    const abortController = new AbortController()
-    abortControllers = [...abortControllers, abortController]
-    return Promise.race([
-      queue.add<Awaited<ReturnType<T>>>(
-        async () => func(abortController),
-        { signal: abortController.signal }
-      ),
-      abortSignalToPromise(abortController.signal)
-        .then(
-          () => Promise.reject(new Error('Cancelled')),
-          () => Promise.reject(new Error('Cancelled'))
-        )
-    ])
+  const cancel = () => {
+    for (const controller of controllers) controller.abort()
+    controllers.clear()
   }
 
-  const destroy = async () => {
-    const currentAbortControllers = [...abortControllers]
-    abortControllers = []
-    queue.clear()
-    currentAbortControllers.forEach(abortController => abortController.abort())
-    await remuxer.destroy()
-    worker.terminate()
+  // Passing a signal to PQueue releases its slot as soon as it aborts, while
+  // FFmpeg may still be suspended in avio_read. Keep the slot until wasm returns.
+  const addTask = <T>(func: (controller: AbortController) => Promise<T>, interrupt = true): Promise<T> => {
+    if (destroying) return Promise.reject(new Error('Remuxer destroyed'))
+    if (interrupt) cancel()
+    const controller = new AbortController()
+    controllers.add(controller)
+    const task = queue.add(async () => {
+      if (controller.signal.aborted) throw new Error('Cancelled')
+      return func(controller)
+    }, { throwOnTimeout: true })
+    return withAbort(controller.signal, task).finally(() => controllers.delete(controller))
   }
+
+  const destroy = () => destroying ??= (async () => {
+    cancel()
+    await queue.onIdle()
+    try { await remuxer.destroy() } finally { worker.terminate() }
+  })()
 
   return { worker, remuxer, wasmRead, addTask, destroy }
 }
@@ -191,17 +184,39 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
     bufferSize: options.bufferSize ?? 2_500_000
   })
 
+  const software = options.video === 'software'
   return {
     worker,
     init: () => addTask((abortController) => remuxer.init(wasmRead(abortController))),
     destroy,
-    seek: (timestamp: number) => addTask((abortController) => remuxer.seek(wasmRead(abortController), timestamp)),
-    read: () => addTask((abortController) => remuxer.read(wasmRead(abortController))),
-    readKeyframe: (timestamp: number) => addTask((abortController) => remuxer.readKeyframe(wasmRead(abortController), timestamp)),
+    /** Content time in milliseconds for software video, seconds for passthrough. */
+    seek: (timestamp: number) => addTask(controller => remuxer.seek(wasmRead(controller), software ? timestamp / 1000 : timestamp)),
+    /** In software mode, drain readVideo when backpressure is set, then retry. */
+    read: () => addTask(controller => remuxer.read(wasmRead(controller)), !software),
+    /** Software mode only. Each returned plane owns a separate transferable buffer. */
+    readVideo: (limits: ReadVideoOptions = {}): Promise<ReadVideoResult> => addTask(async controller => {
+      const result = await remuxer.readVideo(wasmRead(controller), limits)
+      return {
+        ...result,
+        frames: result.frames.map(({ y, u, v, ...frame }) => ({
+          ...frame, y: new Uint8Array(y), u: new Uint8Array(u), v: new Uint8Array(v)
+        }))
+      }
+    }, false),
+    readKeyframe: (timestamp: number) => software
+      ? Promise.reject<ArrayBuffer>(new Error('Use makeThumbnailer for thumbnails during software playback'))
+      : addTask(controller => remuxer.readKeyframe(wasmRead(controller), timestamp)),
     /** Takes effect on the next seek */
     setAudioStreamIndex: (index: number) => remuxer.setAudioStreamIndex(index)
   }
 }
+
+/** Playback session owning one serialized worker and demuxer. */
+export type Remuxer = Awaited<ReturnType<typeof makeRemuxer>>
+/** Includes input video metadata even when the mp4 output is audio only. */
+export type RemuxerInitResult = Awaited<ReturnType<Remuxer['init']>>
+/** Media chunk, subtitle events and per-reader flow control. Times are in seconds. */
+export type ReadResult = Awaited<ReturnType<Remuxer['read']>>
 
 /**
  * Open a file for thumbnails only. No output muxer, no encoder, no stream map, no header.

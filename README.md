@@ -16,10 +16,9 @@ mpegts, flv, ogg, asf and 3gp. Playback depends on the **codecs** in the file.
 | video | h264, hevc, vp9, av1 | | anything else |
 | audio | aac, opus, flac | ac3, eac3, truehd, dts, mp3, vorbis, wma, pcm, … | codecs with no decoder |
 
-Video is never re-encoded, so a codec no browser can decode (mpeg2, mpeg4 part 2, theora, vc1) cannot be
-rescued and `init()` rejects saying so. Audio with a decoder can be converted to AAC. Thumbnails
-can decode additional video codecs such as MPEG-2, MPEG-4 Part 2, VC-1 and Theora even when the
-file cannot be remuxed. See [Dockerfile](./Dockerfile) for the video decoder list. Native FFmpeg
+This table describes the default passthrough mode. It rejects video outside the list at init.
+Software mode and thumbnails also decode MPEG-2, MPEG-4 Part 2, VP8, Theora, VC-1, WMV1/2/3,
+FLV and H.263. Neither mode re-encodes video. See [Dockerfile](./Dockerfile) for the video decoder list. Native FFmpeg
 AV1 support here covers remuxing. Software AV1 pixels require a decoder such as libdav1d.
 
 Timestamps are reported relative to the start of the content, so a format whose clock starts elsewhere
@@ -60,6 +59,43 @@ const seeked = await remuxer.seek(90)
 await remuxer.destroy()
 ```
 
+### Software video
+
+To choose a mode before opening the muxer, call `makeThumbnailer(options)`, inspect its
+`init()` result and destroy it. An empty `videoMimeType` means no passthrough mapping.
+Otherwise check the codec string with `MediaSource.isTypeSupported`. Both initializers report
+`videoInfo` with the FFmpeg codec name, dimensions, bit depth, chroma, colour, fps,
+sample aspect ratio and duration in seconds. For example, Hi10P reports `h264` and 10 bits.
+
+```ts
+const session = await makeRemuxer({ ...options, video: 'software' })
+const init = await session.init()
+if (init.hasAudio) {
+  const mime = `audio/mp4; codecs="${init.info.output.audioMimeType}"`
+  const audio = mediaSource.addSourceBuffer(mime)
+  audio.timestampOffset = init.timestampOffset
+  audio.appendBuffer(init.data)
+  // Wait for updateend before appending media from read().
+}
+const { frames, generation } = await session.readVideo({ maxFrames: 3, untilMs: 250 })
+const afterSeek = await session.seek(90_000) // software uses milliseconds, passthrough uses seconds
+```
+
+- With no audio, init data is empty and `readVideo()` can drive the whole file. Use `read()`
+  for subtitle events even on silent files. Its `pts` and `duration` remain in seconds.
+- Each reader can advance the same input. A reader queues compressed packets for the other
+  (32 MiB or 16,384 packets per queue). On `backpressure: true`, consume the returned data,
+  drain the other reader and retry. Each reader reports its own `finished` flag.
+- `readVideo()` returns up to `maxFrames` frames (default 1) in presentation order, stopping
+  before `untilMs` if supplied or after reaching 32 MiB of decoded pixels. An empty batch
+  can mean the next frame is at the time limit.
+  Plane strides are bytes. Each tightly packed Y, U and V array owns its buffer. Read 10-bit
+  samples as little-endian unsigned 16-bit values. Frame metadata overrides the probe.
+- `seek(ms)` returns the first audio chunk and a new `generation`. Discard frames from older
+  generations. The decoder prerolls from a keyframe and returns frames starting at the target.
+  `setAudioStreamIndex(index)` takes effect on the next seek. A seek or `destroy()` rejects
+  outstanding calls with `Cancelled`. Always await `destroy()` when done.
+
 ### `read` gives up the buffer it returns
 
 The buffer `read` resolves with is **transferred** to the worker, not copied, so it is detached in your
@@ -97,7 +133,6 @@ the choice happens in the browser rather than at build time.
 
 Both builds require WebAssembly SIMD and run on a single worker thread without shared memory.
 JSPI lets the engine switch stacks. Asyncify instruments the read path for engines without JSPI.
-The [decode benchmark](./DECODE.md) documents how to compare throughput and binary sizes.
 
 The Chrome-only suite would exercise JSPI and nothing else, so `tests/no-jspi-worker.js` blanks the
 constructor before the worker evaluates and the `without JSPI` tests run the fallback for real. They assert

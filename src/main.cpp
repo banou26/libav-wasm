@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <set>
 #include <map>
+#include <deque>
+#include <memory>
 
 extern "C" {
   #include <libavformat/avio.h>
@@ -157,6 +159,8 @@ typedef struct InitResult {
   std::vector<Chapter> chapters;
   std::vector<uint8_t> video_extradata;
   double timestamp_offset;
+  bool has_audio;
+  val video_info;
 } InitResult;
 
 typedef struct ReadResult {
@@ -167,6 +171,8 @@ typedef struct ReadResult {
   double duration = 0;
   bool cancelled = false;
   bool finished = false;
+  bool backpressure = false;
+  unsigned generation = 0;
   uint32_t clamped_audio_dts = 0;
   uint32_t clamped_video_dts = 0;
 } ReadResult;
@@ -181,6 +187,7 @@ typedef struct ThumbnailReadResult {
 
 // everything the thumbnail path needs from a file, none of which involves an output muxer
 typedef struct ThumbnailInitResult {
+  val video_info;
   double duration;
   std::string video_mime_type;
   std::vector<uint8_t> video_extradata;
@@ -209,7 +216,47 @@ public:
   AVCodecContext *audio_avcc = nullptr;
   int audio_index = -1;
 
-  // decoding video happens only for thumbnails, so all of this is built on the first decode_keyframe call
+  bool software = false;
+  unsigned generation = 0;
+  AVFrame* video_frame = nullptr;
+  double seek_ms = 0;
+  double next_frame_ms = 0;
+  double fps = 0;
+  bool demux_eof = false;
+
+  struct FreePacket {
+    void operator()(AVPacket* pkt) const { av_packet_free(&pkt); }
+  };
+  using Packet = unique_ptr<AVPacket, FreePacket>;
+  struct PacketQueue {
+    deque<Packet> packets;
+    size_t bytes = 0;
+
+    static size_t size(const AVPacket* pkt) {
+      size_t n = sizeof(*pkt) + pkt->size;
+      for (int i = 0; i < pkt->side_data_elems; ++i) n += pkt->side_data[i].size;
+      return n;
+    }
+
+    bool push(Packet& pkt) {
+      size_t n = size(pkt.get());
+      if (n > 32 * 1024 * 1024 - bytes || packets.size() >= 16384) return false;
+      packets.push_back(std::move(pkt));
+      bytes += n;
+      return true;
+    }
+
+    AVPacket* pop() {
+      AVPacket* pkt = packets.front().release();
+      packets.pop_front();
+      bytes -= size(pkt);
+      return pkt;
+    }
+  };
+  PacketQueue video_packets, audio_packets;
+  Packet blocked_packet;
+
+  // The streaming decoder and thumbnailer each own a separate Remuxer instance.
   const AVCodec *video_decoder_avc = nullptr;
   AVCodecContext *video_decoder_avcc = nullptr;
   SwsContext *thumbnail_sws = nullptr;
@@ -419,6 +466,7 @@ public:
   }
 
   Remuxer(emscripten::val options) {
+    software = options["video"].as<string>() == "software";
     resolved_promise = options["resolvedPromise"];
     input_length = options["length"].as<double>();
     buffer_size = options["bufferSize"].as<int>();
@@ -858,8 +906,10 @@ public:
    */
   int encoder_sample_rate(int rate) {
     if (rate <= 0) return 48000;
-    const int* supported = audio_avc ? audio_avc->supported_samplerates : nullptr;
-    if (!supported) return rate;
+    const void* rates = nullptr;
+    if (!audio_avc || avcodec_get_supported_config(nullptr, audio_avc, AV_CODEC_CONFIG_SAMPLE_RATE,
+                                                   0, &rates, nullptr) < 0 || !rates) return rate;
+    const auto* supported = static_cast<const int*>(rates);
 
     int best = 0;
     for (int i = 0; supported[i]; i++) {
@@ -891,6 +941,7 @@ public:
       output_packet->stream_index = streams_list[audio_index];
       av_packet_rescale_ts(output_packet, audio_avcc->time_base, out_stream->time_base);
 
+      if (software) account_audio(output_packet);
       response = av_interleaved_write_frame(output_format_context, output_packet);
       if (response != 0) {
           printf("Error %d while writing encoded packet: %s\n", response, av_err2str(response));
@@ -948,11 +999,11 @@ public:
     // swr_init resolves that to the default layout for the count, after which the resampler's own
     // configuration no longer matches the frames being fed to it and every convert fails with "Input
     // changed". Naming the layout here keeps the two the same.
-    if (input_frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) {
+    if (input_frame && input_frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) {
         av_channel_layout_default(&input_frame->ch_layout, input_frame->ch_layout.nb_channels);
     }
 
-    if (ensure_resampler(input_frame) < 0) return -1;
+    if (input_frame && ensure_resampler(input_frame) < 0) return -1;
 
     AVFrame* converted = av_frame_alloc();
     if (!converted) return -1;
@@ -977,19 +1028,21 @@ public:
     }
     av_frame_free(&converted);
 
-    while (av_audio_fifo_size(audio_fifo) >= aac_frame_size) {
+    // AAC accepts one short final frame. Keep the tail when flushing the resampler.
+    while (av_audio_fifo_size(audio_fifo) >= (input_frame ? aac_frame_size : 1)) {
+        const int samples = min(av_audio_fifo_size(audio_fifo), aac_frame_size);
         // the encoder keeps a reference to frames it has been sent, so reusing this one without asking
         // for a private copy would rewrite audio that has not been encoded yet
         if (av_frame_make_writable(audio_output_frame) < 0) return -1;
-        if (av_audio_fifo_read(audio_fifo, (void**)audio_output_frame->data, aac_frame_size) < aac_frame_size) {
+        if (av_audio_fifo_read(audio_fifo, (void**)audio_output_frame->data, samples) < samples) {
             printf("Short read from the audio fifo\n");
             return -1;
         }
 
-        audio_output_frame->nb_samples = aac_frame_size;
+        audio_output_frame->nb_samples = samples;
         audio_output_frame->pts = next_audio_pts;
         // works only because the encoder time_base is {1, sample_rate}, so one sample is one tick; any other time base drifts silently
-        next_audio_pts += aac_frame_size;
+        next_audio_pts += samples;
 
         if (send_audio_frame_to_encoder(audio_output_frame, out_stream) < 0) {
             return -1;
@@ -1016,7 +1069,7 @@ public:
       }
 
       if (response >= 0) {
-        if (!audio_pts_initialized && input_packet->pts != AV_NOPTS_VALUE) {
+        if (!audio_pts_initialized && input_packet && input_packet->pts != AV_NOPTS_VALUE) {
           next_audio_pts = av_rescale_q(input_packet->pts,
                                         input_format_context->streams[audio_index]->time_base,
                                         audio_avcc->time_base);
@@ -1195,6 +1248,12 @@ public:
       AVCodecParameters* in_codecpar = in_stream->codecpar;
       if (in_codecpar->codec_type != AVMEDIA_TYPE_VIDEO) continue;
       if (in_stream->disposition & AV_DISPOSITION_ATTACHED_PIC) continue;
+      if (software) {
+        if (!avcodec_find_decoder(in_codecpar->codec_id)) continue;
+        video_stream_index = i;
+        video_mime_type = parse_video_mime_type(in_stream);
+        break;
+      }
       if (fallback < 0) fallback = i;
 
       std::string mime = parse_video_mime_type(in_stream);
@@ -1243,7 +1302,7 @@ public:
    * to leave audio_mime_type unset for aac while the init path filled it in.
    */
   void init_streams(bool skip = false) {
-    find_video_stream();
+    if (!skip || !software) find_video_stream();
     av_freep(&streams_list);
 
     streams_list = (int*)av_calloc(number_of_streams, sizeof(*streams_list));
@@ -1305,7 +1364,7 @@ public:
         // one video track reaches the output: the one find_video_stream picked, and only if mp4 can carry
         // it and a browser can name it. A cover image or a second angle muxed alongside would each get
         // their own track, and MediaSource takes the first one it finds.
-        if (i != video_stream_index || video_mime_type.empty()) continue;
+        if (software || i != video_stream_index || video_mime_type.empty()) continue;
       }
 
       if (in_codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
@@ -1345,7 +1404,11 @@ public:
       streams_list[i] = out_index++;
     }
 
-    if (video_stream_index < 0 || video_mime_type.empty()) {
+    if (software) {
+      if (video_stream_index < 0 || !open_video_decoder())
+        throw runtime_error("No decodable video track");
+      if (!video_frame && !(video_frame = av_frame_alloc())) throw bad_alloc();
+    } else if (video_stream_index < 0 || video_mime_type.empty()) {
       throw std::runtime_error(
         "No playable video track: the file has no video stream, or its codec cannot be carried by mp4"
       );
@@ -1486,6 +1549,14 @@ public:
     }
   }
 
+  void prepare_output() {
+    if (software && audio_index < 0) return;
+    if (prepare_decoder() < 0 || prepare_audio_encoder() < 0)
+      throw runtime_error("Could not prepare audio transcoder");
+    prepare_audio_bitstream_filter();
+    write_header();
+  }
+
   void write_header() {
     AVDictionary* opts = nullptr;
     av_dict_set(&opts, "strict", "experimental", 0);
@@ -1525,6 +1596,7 @@ public:
 
     // synchronously drives the custom avio_write, which is how the mp4 init segment lands in write_vector and is returned as result.data
     int ret = avformat_write_header(output_format_context, &opts);
+    av_dict_free(&opts);
     if (ret < 0) {
       throw std::runtime_error(
         "Could not write header: " + ffmpegErrStr(ret)
@@ -1626,6 +1698,150 @@ public:
     return packet && packet->data && packet->size > 0;
   }
 
+  // The two readers share one cursor. Keep the packet that crossed the bound
+  // separately so even a single oversize packet can be consumed by its reader.
+  int next_packet(bool video, AVPacket*& out) {
+    PacketQueue& own = video ? video_packets : audio_packets;
+    if (!own.packets.empty()) {
+      out = own.pop();
+      return 0;
+    }
+    if (demux_eof) return AVERROR_EOF;
+    for (;;) {
+      Packet pkt = std::move(blocked_packet);
+      if (!pkt) {
+        pkt.reset(av_packet_alloc());
+        if (!pkt) throw bad_alloc();
+        int ret = av_read_frame(input_format_context, pkt.get());
+        if (ret == AVERROR_EOF) demux_eof = true;
+        if (ret < 0) return ret;
+      }
+      int index = pkt->stream_index;
+      bool is_video = index == video_stream_index;
+      if (!is_video && index != audio_index &&
+          input_format_context->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) continue;
+      if (video == is_video) {
+        out = pkt.release();
+        return 0;
+      }
+      if (!(is_video ? video_packets : audio_packets).push(pkt)) {
+        blocked_packet = std::move(pkt);
+        return AVERROR(ENOBUFS);
+      }
+    }
+  }
+
+  void reset_video() {
+    video_packets = {};
+    audio_packets = {};
+    blocked_packet.reset();
+    demux_eof = false;
+    next_frame_ms = 0;
+    if (video_frame) av_frame_unref(video_frame);
+    if (video_decoder_avcc) avcodec_flush_buffers(video_decoder_avcc);
+  }
+
+  // Probe metadata can be incomplete. Decoded frames are authoritative, including
+  // mid-stream changes of size, bit depth, chroma layout or colour signalling.
+  val video_format(const AVFrame* frame = nullptr) {
+    auto* par = input_format_context->streams[video_stream_index]->codecpar;
+    auto format = static_cast<AVPixelFormat>(frame ? frame->format : par->format);
+    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(format);
+    int depth = desc ? desc->comp[0].depth : par->bits_per_raw_sample;
+    int x = desc ? desc->log2_chroma_w : 1;
+    int y = desc ? desc->log2_chroma_h : 1;
+    if (frame && (!desc || desc->nb_components != 3 || (depth != 8 && depth != 10) ||
+        desc->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_BE) ||
+        desc->comp[0].plane != 0 || desc->comp[1].plane != 1 || desc->comp[2].plane != 2 ||
+        x > 1 || y > x))
+      throw runtime_error("Expected planar 8-bit or 10-bit YUV 420, 422 or 444");
+
+    auto range = frame ? frame->color_range : par->color_range;
+    auto name = [](const char* value) { return string(value ? value : "unknown"); };
+    val info = val::object();
+    info.set("width", frame ? frame->width : par->width);
+    info.set("height", frame ? frame->height : par->height);
+    info.set("bitDepth", depth);
+    info.set("chromaSubsampling", string(y ? "420" : x ? "422" : "444"));
+    info.set("colorRange", string(range == AVCOL_RANGE_JPEG ? "full" : "limited"));
+    info.set("colorMatrix", name(av_color_space_name(frame ? frame->colorspace : par->color_space)));
+    info.set("colorPrimaries", name(av_color_primaries_name(frame ? frame->color_primaries : par->color_primaries)));
+    info.set("colorTransfer", name(av_color_transfer_name(frame ? frame->color_trc : par->color_trc)));
+    return info;
+  }
+
+  val video_info() {
+    auto* stream = input_format_context->streams[video_stream_index];
+    auto rate = av_guess_frame_rate(input_format_context, stream, nullptr);
+    auto sar = av_guess_sample_aspect_ratio(input_format_context, stream, nullptr);
+    fps = rate.num > 0 && rate.den > 0 ? av_q2d(rate) : 0;
+    val info = video_format();
+    info.set("codec", string(avcodec_get_name(stream->codecpar->codec_id)));
+    info.set("fps", fps);
+    info.set("sarNum", sar.num > 0 ? sar.num : 1);
+    info.set("sarDen", sar.num > 0 ? sar.den : 1);
+    info.set("duration", input_format_context->duration == AV_NOPTS_VALUE
+      ? 0.0 : double(input_format_context->duration) / AV_TIME_BASE);
+    return info;
+  }
+
+  val read_video(val read_function, int max_frames, double until_ms, val emit) {
+    resolved_promise.await();
+    if (!software || !video_frame) throw runtime_error("readVideo requires init with video: 'software'");
+    read_data_function = read_function;
+    const auto base = input_format_context->streams[video_stream_index]->time_base;
+    int ret = 0;
+    for (int count = 0; count < max_frames;) {
+      // A frame held at the exclusive time limit is already out of the decoder.
+      if (!video_frame->data[0]) {
+        ret = avcodec_receive_frame(video_decoder_avcc, video_frame);
+        if (ret == AVERROR_EOF) break;
+        if (ret == AVERROR(EAGAIN)) {
+          AVPacket* pkt = nullptr;
+          ret = next_packet(true, pkt);
+          if (ret == AVERROR_EXIT || ret == AVERROR(ENOBUFS)) break;
+          if (ret < 0 && ret != AVERROR_EOF) throw runtime_error(ffmpegErrStr(ret));
+          // A null packet at input EOF starts the drain. Keep receiving across
+          // batch boundaries until the decoder itself returns EOF.
+          ret = avcodec_send_packet(video_decoder_avcc, pkt);
+          av_packet_free(&pkt);
+          if (ret < 0) throw runtime_error("Video packet: " + ffmpegErrStr(ret));
+          continue;
+        }
+        if (ret < 0) throw runtime_error("Video frame: " + ffmpegErrStr(ret));
+      }
+      const auto* f = video_frame;
+      double pts_ms = f->best_effort_timestamp == AV_NOPTS_VALUE
+        ? next_frame_ms : content_seconds(f->best_effort_timestamp, base) * 1000;
+      double duration_ms = f->duration > 0 ? f->duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0;
+      if (pts_ms >= until_ms) break;
+      next_frame_ms = pts_ms + duration_ms;
+      if (pts_ms + 0.001 >= seek_ms) {
+        val info = video_format(f);
+        info.set("ptsMs", pts_ms);
+        info.set("durationMs", duration_ms);
+        info.set("generation", generation);
+        // The callback copies the visible rows synchronously before unref or
+        // the next allocation can invalidate a view into the growing wasm heap.
+        bool full = emit(info, uintptr_t(f->data[0]), uintptr_t(f->data[1]), uintptr_t(f->data[2]),
+                         f->linesize[0], f->linesize[1], f->linesize[2]).as<bool>();
+        ++count;
+        if (full) {
+          av_frame_unref(video_frame);
+          break;
+        }
+      }
+      av_frame_unref(video_frame);
+    }
+    read_data_function = val::undefined();
+    val result = val::object();
+    result.set("finished", ret == AVERROR_EOF);
+    result.set("cancelled", ret == AVERROR_EXIT);
+    result.set("backpressure", ret == AVERROR(ENOBUFS));
+    result.set("generation", generation);
+    return result;
+  }
+
   bool open_video_decoder() {
     if (video_decoder_avcc) return true;
 
@@ -1637,6 +1853,7 @@ public:
     if (!video_decoder_avcc) return false;
 
     video_decoder_avcc->thread_count = 1;
+    video_decoder_avcc->pkt_timebase = video_stream->time_base;
     if (avcodec_parameters_to_context(video_decoder_avcc, video_stream->codecpar) < 0
         || avcodec_open2(video_decoder_avcc, video_decoder_avc, nullptr) < 0) {
       avcodec_free_context(&video_decoder_avcc);
@@ -1805,6 +2022,7 @@ public:
     ThumbnailInitResult result;
     result.duration = (double)input_format_context->duration / (double)AV_TIME_BASE;
     result.video_mime_type = video_mime_type;
+    result.video_info = video_info();
 
     // seeking to the start is what makes lavf populate the seeking cues this walks
     av_seek_frame(input_format_context, video_stream_index, 0, AVSEEK_FLAG_BACKWARD);
@@ -1848,10 +2066,7 @@ public:
     init_input();
     init_output();
     init_streams();
-    prepare_decoder();
-    prepare_audio_encoder();
-    prepare_audio_bitstream_filter();
-    write_header();
+    prepare_output();
     initializing = false;
     first_initialization_done = true;
 
@@ -1865,10 +2080,17 @@ public:
     infoObj.output.formatName = output_format_context->oformat->name ? output_format_context->oformat->name : "";
     infoObj.output.mimeType   = output_format_context->oformat->mime_type ? output_format_context->oformat->mime_type : "";
     infoObj.output.duration   = 0.0;
-    infoObj.output.video_mime_type = video_mime_type;
+    if (software) {
+      infoObj.output.mimeType = audio_index < 0 ? "" : "audio/mp4";
+      if (audio_index < 0) infoObj.output.formatName.clear();
+    } else {
+      infoObj.output.video_mime_type = video_mime_type;
+    }
     infoObj.output.audio_mime_type = audio_mime_type;
 
     InitResult result;
+    result.has_audio = audio_index >= 0;
+    result.video_info = video_info();
     emscripten::val js_write_vector = emscripten::val(
       emscripten::typed_memory_view(
         write_vector.size(),
@@ -1983,9 +2205,23 @@ public:
     last_dts = pkt->dts;
   }
 
+  // Audio is the only mp4 track in software mode. Count actual output samples
+  // (including encoder delay) so fragment timing still describes muxed data.
+  void account_audio(AVPacket* pkt) {
+    const auto base = output_format_context->streams[pkt->stream_index]->time_base;
+    if (!frag_open) {
+      frag_open = true;
+      frag_pts = pkt->pts == AV_NOPTS_VALUE ? 0 : pkt->pts * av_q2d(base);
+      frag_pos = pkt->pos;
+      frag_seconds = 0;
+    }
+    frag_seconds += pkt->duration * av_q2d(base);
+  }
+
   int flush_pending_audio(int64_t next_dts) {
     if (!pending_audio) return 0;
     set_lookahead_duration(pending_audio, next_dts);
+    if (software) account_audio(pending_audio);
     int ret = av_interleaved_write_frame(output_format_context, pending_audio);
     av_packet_free(&pending_audio);
     return ret;
@@ -2027,13 +2263,37 @@ public:
     frag_closed = false;
 
     bool finished = false;
+    bool backpressure = false;
     uint32_t read_clamped_audio_dts = 0;
     uint32_t read_clamped_video_dts = 0;
 
     while (true) {
-      packet = av_packet_alloc();
-      int ret = av_read_frame(input_format_context, packet);
+      if (software && frag_open && frag_seconds >= FRAGMENT_SECONDS) {
+        if (av_interleaved_write_frame(output_format_context, nullptr) < 0 ||
+            av_write_frame(output_format_context, nullptr) < 0)
+          throw runtime_error("Could not flush audio fragment");
+        // With delay_moov the first flush writes only the header. Leave the
+        // media for read(), except on seek where the new header is discarded.
+        if (header_pending && !drop_pending_header) break;
+        if (header_pending && av_write_frame(output_format_context, nullptr) < 0)
+          throw runtime_error("Could not flush delayed audio fragment");
+        frag_open = false;
+        wrote = false;
+        break;
+      }
+      int ret;
+      if (software) {
+        ret = next_packet(false, packet);
+        if (ret == AVERROR(ENOBUFS)) {
+          backpressure = true;
+          break;
+        }
+      } else {
+        packet = av_packet_alloc();
+        ret = av_read_frame(input_format_context, packet);
+      }
       if (ret < 0) {
+        av_packet_free(&packet);
         if (ret == AVERROR_EXIT) {
           ReadResult cancelled_result;
           cancelled_result.cancelled = true;
@@ -2048,7 +2308,14 @@ public:
           // degenerate moov into the output as if it were a media segment. Reachable because seek()
           // ends by calling read(), so a seek that lands at the end finalizes the muxer, and a read
           // that follows finalizes it again.
-          if (!output_finalized) {
+          if (!output_finalized && (!software || audio_index >= 0)) {
+            if (software && needs_audio_transcoding) {
+              auto* stream = output_format_context->streams[streams_list[audio_index]];
+              if (transcode_audio(nullptr, stream) < 0 ||
+                  (audio_resampler && encode_audio(nullptr, stream) < 0) ||
+                  send_audio_frame_to_encoder(nullptr, stream) < 0)
+                throw runtime_error("AAC drain failed");
+            }
             if (flush_pending_audio(AV_NOPTS_VALUE) < 0) {
               printf("Error writing final audio frame\n");
             }
@@ -2059,11 +2326,10 @@ public:
             av_write_trailer(output_format_context);
             output_finalized = true;
           }
-          av_packet_free(&packet);
           finished = true;
           break;
         }
-        av_packet_free(&packet);
+        if (software) throw runtime_error(ffmpegErrStr(ret));
         break;
       }
 
@@ -2258,11 +2524,42 @@ public:
     frag_closed = false;
     result.cancelled = false;
     result.finished = finished;
+    result.backpressure = backpressure;
+    result.generation = generation;
     result.clamped_audio_dts = read_clamped_audio_dts;
     result.clamped_video_dts = read_clamped_video_dts;
 
     read_data_function = val::undefined();
     return result;
+  }
+
+  // An unindexed transport stream can seek backward to a *packet*, leaving
+  // the decoder without references until the next GOP. Widen the preroll until
+  // we have a keyframe at or before the target, keeping its interleaved audio.
+  int seek_video(int64_t target, AVRational base) {
+    const int64_t start = offset_in(base);
+    int64_t preroll = 0;
+    for (;;) {
+      const int64_t from = max(start, target - preroll);
+      int ret = av_seek_frame(input_format_context, video_stream_index, from, AVSEEK_FLAG_BACKWARD);
+      if (ret < 0 || from == start) return ret;
+      for (;;) {
+        AVPacket* pkt = nullptr;
+        ret = next_packet(true, pkt);
+        if (ret == AVERROR_EOF) break;
+        if (ret == AVERROR(ENOBUFS)) return 0;
+        if (ret < 0) return ret;
+        Packet probe(pkt);
+        if (pkt->flags & AV_PKT_FLAG_KEY) {
+          if (pkt->pts != AV_NOPTS_VALUE && pkt->pts > target) break;
+          blocked_packet = std::move(probe);
+          return 0;
+        }
+        if (pkt->dts == AV_NOPTS_VALUE || pkt->dts >= target) break;
+      }
+      reset_video();
+      preroll = preroll ? preroll * 2 : max<int64_t>(1, av_rescale_q(1, {1, 1}, base));
+    }
   }
 
   ReadResult seek(emscripten::val read_function, double timestamp) {
@@ -2279,6 +2576,12 @@ public:
      * a 1.2 GB file, every time, for an index the still-open context already held. Dropping it took a
      * seek on a passthrough file from 14.2 ms to 10.0 ms, with byte identical output.
      */
+    if (software) {
+      ++generation;
+      reset_video();
+      seek_ms = timestamp * 1000;
+      input_format_context->pb->error = 0;
+    }
     destroy_output();
     // init_streams/prepare_decoder/prepare_audio_encoder below all rebuild these over the live pointers,
     // so without this every seek of a transcoded-audio file leaked two codec contexts and its PCM buffers
@@ -2296,10 +2599,7 @@ public:
     initializing = true;
     init_output();
     init_streams(true);
-    prepare_decoder();
-    prepare_audio_encoder();
-    prepare_audio_bitstream_filter();
-    write_header();
+    prepare_output();
     initializing = false;
     write_vector.clear();
     // With delay_moov, write_header() emitted nothing yet; drop its delayed ftyp+moov marker chunks
@@ -2325,7 +2625,8 @@ public:
     // A read this seek cancelled left AVERROR_EXIT in pb->error, which avio_seek does not clear and avio_read
     // returns in place of EOF, so the end of the file read as cancelled and the trailer was never written.
     input_format_context->pb->error = 0;
-    int ret = av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD);
+    int ret = software ? seek_video(seek_target, video_stream->time_base)
+                       : av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) {
       printf("ERROR: av_seek_frame: %s\n", ffmpegErrStr(ret).c_str());
       ReadResult cancelled_result;
@@ -2337,6 +2638,13 @@ public:
     // fragments are cut on length only while the caller is still assembling this seek
     cut_on_length_until = timestamp + SEEK_FRAGMENT_WINDOW;
 
+    if (software && audio_index < 0) {
+      ReadResult result;
+      result.data = val(typed_memory_view(write_vector.size(), write_vector.data()));
+      result.generation = generation;
+      read_data_function = val::undefined();
+      return result;
+    }
     ReadResult read_result = read(read_function);
     return read_result;
   }
@@ -2374,6 +2682,9 @@ public:
   }
 
   void destroy() {
+    av_packet_free(&packet);
+    clear_attachments();
+    av_frame_free(&video_frame);
     destroy_streams();
     destroy_text_subtitle_decoders();
     destroy_input();
@@ -2480,10 +2791,6 @@ private:
   }
 };
 
-#ifdef LIBAV_BENCH
-#include "../tests/decode-bench.hpp"
-#endif
-
 EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
   emscripten::register_vector<Attachment>("VectorAttachment");
   emscripten::register_vector<SubtitleFragment>("VectorSubtitleFragment");
@@ -2536,6 +2843,8 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     .field("output", &IOInfo::output);
 
   emscripten::value_object<InitResult>("InitResult")
+    .field("videoInfo", &InitResult::video_info)
+    .field("hasAudio", &InitResult::has_audio)
     .field("data",        &InitResult::data)
     .field("attachments", &InitResult::attachments)
     .field("subtitles",   &InitResult::subtitles)
@@ -2547,6 +2856,8 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     .field("timestampOffset", &InitResult::timestamp_offset);
 
   emscripten::value_object<ReadResult>("ReadResult")
+    .field("generation", &ReadResult::generation)
+    .field("backpressure", &ReadResult::backpressure)
     .field("data",            &ReadResult::data)
     .field("subtitles",       &ReadResult::subtitles)
     .field("offset",          &ReadResult::offset)
@@ -2565,6 +2876,7 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     .field("cancelled", &ThumbnailReadResult::cancelled);
 
   emscripten::value_object<ThumbnailInitResult>("ThumbnailInitResult")
+    .field("videoInfo", &ThumbnailInitResult::video_info)
     .field("duration",       &ThumbnailInitResult::duration)
     .field("videoMimeType",  &ThumbnailInitResult::video_mime_type)
     .field("videoExtradata", &ThumbnailInitResult::video_extradata)
@@ -2583,6 +2895,7 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     // every method that reaches the JS read, or awaits resolved_promise, has to be marked
     .function("init",    &Remuxer::init SUSPENDS)
     .function("read",    &Remuxer::read SUSPENDS)
+    .function("readVideo", &Remuxer::read_video SUSPENDS)
     .function("seek",    &Remuxer::seek SUSPENDS)
     .function("destroy", &Remuxer::destroy)
     .function("initThumbnail", &Remuxer::init_thumbnail SUSPENDS)

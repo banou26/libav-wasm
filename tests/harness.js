@@ -167,6 +167,21 @@ const readMp4 = (state, buffer, collect) => {
 }
 
 window.harness = {
+  async software(name, options = {}) {
+    const { length, read } = await sourceFor(name)
+    return makeRemuxer({ ...common(length, read), video: 'software', ...options })
+  },
+
+  async probe(name) {
+    const { length, read } = await sourceFor(name)
+    const thumbnailer = await makeThumbnailer(common(length, read))
+    try {
+      const { videoMimeType, videoInfo } = await thumbnailer.init()
+      return { videoMimeType, videoInfo }
+    } finally { await thumbnailer.destroy() }
+  },
+
+  topBoxes,
   supportedAudioCodecs,
 
   /**
