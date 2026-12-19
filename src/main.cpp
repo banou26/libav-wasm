@@ -373,6 +373,20 @@ public:
     }
   };
   PendingVideo pending_video;
+  static constexpr size_t MAX_UNSET_VIDEO_DTS = 16;
+  struct QueuedVideo {
+    AVPacket* packet = nullptr;
+    double seconds = 0;
+    int64_t pos = 0;
+    AVRational out_time_base = { 0, 1 };
+    AVRational avg_frame_rate = { 0, 1 };
+    AVRational r_frame_rate = { 0, 1 };
+  };
+  // Matroska leaves DTS unset on the first has_b_frames packets after a seek into an open HEVC group, then emits
+  // lower DTSs for the leading RASL pictures that follow. Buffer those unset packets until the first packet with
+  // a DTS arrives so we can backfill strictly increasing DTSs below it instead of letting movenc guess too high.
+  std::deque<QueuedVideo> unset_video_dts;
+  std::deque<QueuedVideo> ready_video;
   AVPacket* pending_audio = nullptr;
 
   /**
@@ -1208,8 +1222,20 @@ public:
     output_format_context->pb = output_avio_context;
   }
 
+  void clear_video_queues() {
+    for (auto& item : unset_video_dts) {
+      av_packet_free(&item.packet);
+    }
+    unset_video_dts.clear();
+    for (auto& item : ready_video) {
+      av_packet_free(&item.packet);
+    }
+    ready_video.clear();
+  }
+
   void destroy_output() {
     pending_video.reset();
+    clear_video_queues();
     av_packet_free(&pending_audio);
     header_pending = false;
     drop_pending_header = false;
@@ -1618,6 +1644,7 @@ public:
     frag_seconds = 0;
     frag_max_pts = AV_NOPTS_VALUE;
     pending_video.reset();
+    clear_video_queues();
     av_packet_free(&pending_audio);
     frag_closed = false;
     closed_pts = 0;
@@ -2227,30 +2254,86 @@ public:
     return ret;
   }
 
+  static int64_t estimate_video_dts_step(const QueuedVideo& item) {
+    if (item.packet && item.packet->duration > 0) return item.packet->duration;
+    if (item.avg_frame_rate.num > 0 && item.avg_frame_rate.den > 0 && item.out_time_base.den > 0) {
+      const int64_t step = av_rescale_q(1, av_inv_q(item.avg_frame_rate), item.out_time_base);
+      if (step > 0) return step;
+    }
+    if (item.r_frame_rate.num > 0 && item.r_frame_rate.den > 0 && item.out_time_base.den > 0) {
+      const int64_t step = av_rescale_q(1, av_inv_q(item.r_frame_rate), item.out_time_base);
+      if (step > 0) return step;
+    }
+    return 1;
+  }
+
+  void resolve_unset_video_dts(int64_t anchor_dts) {
+    if (unset_video_dts.empty()) return;
+    if (anchor_dts == AV_NOPTS_VALUE) {
+      int64_t min_pts = AV_NOPTS_VALUE;
+      for (const auto& item : unset_video_dts) {
+        if (item.packet->pts != AV_NOPTS_VALUE && (min_pts == AV_NOPTS_VALUE || item.packet->pts < min_pts)) {
+          min_pts = item.packet->pts;
+        }
+      }
+      if (min_pts != AV_NOPTS_VALUE) {
+        anchor_dts = min_pts + estimate_video_dts_step(unset_video_dts.back());
+      } else {
+        int64_t cursor = last_video_dts != AV_NOPTS_VALUE ? last_video_dts + 1 : 0;
+        for (auto& item : unset_video_dts) {
+          item.packet->dts = cursor;
+          cursor += estimate_video_dts_step(item);
+          ready_video.push_back(item);
+        }
+        unset_video_dts.clear();
+        return;
+      }
+    }
+
+    int64_t next_dts = anchor_dts;
+    for (size_t i = unset_video_dts.size(); i-- > 0;) {
+      auto& item = unset_video_dts[i];
+      int64_t dts = next_dts - estimate_video_dts_step(item);
+      if (item.packet->pts != AV_NOPTS_VALUE && dts > item.packet->pts) {
+        dts = item.packet->pts;
+      }
+      item.packet->dts = dts;
+      next_dts = dts;
+    }
+    for (auto& item : unset_video_dts) {
+      ready_video.push_back(item);
+    }
+    unset_video_dts.clear();
+  }
+
   int flush_pending_video(int64_t next_dts) {
     if (!pending_video.packet) return 0;
     set_lookahead_duration(pending_video.packet, next_dts);
+    const double saved_pts = pending_video.pts;
+    const int64_t saved_pos = pending_video.pos;
+    const double saved_seconds = pending_video.seconds;
+    const AVRational saved_time_base = pending_video.time_base;
+    const int64_t pkt_duration = pending_video.packet->duration;
+    const int64_t pkt_pts = pending_video.packet->pts;
+    int ret = av_interleaved_write_frame(output_format_context, pending_video.packet);
+    pending_video.reset();
+    if (ret < 0) return ret;
     if (!frag_open) {
       frag_open = true;
-      frag_pts = pending_video.pts;
-      frag_pos = pending_video.pos;
+      frag_pts = saved_pts;
+      frag_pos = saved_pos;
       frag_seconds = 0;
       frag_max_pts = AV_NOPTS_VALUE;
     }
     const double step_seconds =
-      pending_video.packet->duration > 0 && pending_video.time_base.den > 0
-        ? pending_video.packet->duration * av_q2d(pending_video.time_base)
-        : pending_video.seconds;
+      pkt_duration > 0 && saved_time_base.den > 0
+        ? pkt_duration * av_q2d(saved_time_base)
+        : saved_seconds;
     frag_seconds += step_seconds;
-    if (
-      pending_video.packet->pts != AV_NOPTS_VALUE &&
-      (frag_max_pts == AV_NOPTS_VALUE || pending_video.packet->pts > frag_max_pts)
-    ) {
-      frag_max_pts = pending_video.packet->pts;
+    if (pkt_pts != AV_NOPTS_VALUE && (frag_max_pts == AV_NOPTS_VALUE || pkt_pts > frag_max_pts)) {
+      frag_max_pts = pkt_pts;
     }
-    int ret = av_interleaved_write_frame(output_format_context, pending_video.packet);
-    pending_video.reset();
-    return ret;
+    return 0;
   }
 
   ReadResult read(emscripten::val read_function) {
@@ -2281,144 +2364,185 @@ public:
         wrote = false;
         break;
       }
-      int ret;
-      if (software) {
-        ret = next_packet(false, packet);
-        if (ret == AVERROR(ENOBUFS)) {
-          backpressure = true;
-          break;
-        }
-      } else {
-        packet = av_packet_alloc();
-        ret = av_read_frame(input_format_context, packet);
-      }
-      if (ret < 0) {
-        av_packet_free(&packet);
-        if (ret == AVERROR_EXIT) {
-          ReadResult cancelled_result;
-          cancelled_result.cancelled = true;
-          read_data_function = val::undefined();
-          return cancelled_result;
-        }
-        if (ret == AVERROR_EOF) {
-          // Once, and only once. av_write_trailer frees and NULLs s->priv_data on its way out
-          // (lavf mux.c), so a second call reaches movenc with a null MOVMuxContext and dereferences
-          // it. Under emcc without SAFE_HEAP that reads as zeros rather than trapping, which clears
-          // FF_MOV_FLAG_FRAGMENT and sends the muxer down the non-fragmented branch, emitting a
-          // degenerate moov into the output as if it were a media segment. Reachable because seek()
-          // ends by calling read(), so a seek that lands at the end finalizes the muxer, and a read
-          // that follows finalizes it again.
-          if (!output_finalized && (!software || audio_index >= 0)) {
-            if (software && needs_audio_transcoding) {
-              auto* stream = output_format_context->streams[streams_list[audio_index]];
-              if (transcode_audio(nullptr, stream) < 0 ||
-                  (audio_resampler && encode_audio(nullptr, stream) < 0) ||
-                  send_audio_frame_to_encoder(nullptr, stream) < 0)
-                throw runtime_error("AAC drain failed");
-            }
-            if (flush_pending_audio(AV_NOPTS_VALUE) < 0) {
-              printf("Error writing final audio frame\n");
-            }
-            if (flush_pending_video(AV_NOPTS_VALUE) < 0) {
-              printf("Error writing final video frame\n");
-            }
-            avio_flush(output_format_context->pb);
-            av_write_trailer(output_format_context);
-            output_finalized = true;
-          }
-          finished = true;
-          break;
-        }
-        if (software) throw runtime_error(ffmpegErrStr(ret));
-        break;
+      QueuedVideo video_item;
+      bool have_ready_video = false;
+      if (!ready_video.empty()) {
+        video_item = ready_video.front();
+        ready_video.pop_front();
+        have_ready_video = true;
       }
 
-      AVStream* in_stream  = input_format_context->streams[packet->stream_index];
-
-      if (const int64_t offset = offset_in(in_stream->time_base)) {
-        if (packet->pts != AV_NOPTS_VALUE) packet->pts -= offset;
-        if (packet->dts != AV_NOPTS_VALUE) packet->dts -= offset;
-      }
-
-      if (in_stream->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
-        SubtitleFragment subtitle_fragment;
-        subtitle_fragment.streamIndex = packet->stream_index;
-        subtitle_fragment.isHeader = false;
-        subtitle_fragment.start = av_rescale_q(packet->pts, in_stream->time_base, { 1, 1000 });
-        subtitle_fragment.end   = subtitle_fragment.start + av_rescale_q(packet->duration, in_stream->time_base, { 1, 1000 });
-        if (AVCodecContext* text = text_subtitle_decoder(packet->stream_index)) {
-          AVSubtitle decoded;
-          int got = 0;
-          if (avcodec_decode_subtitle2(text, &decoded, &got, packet) >= 0 && got) {
-            for (unsigned r = 0; r < decoded.num_rects; r++) {
-              if (!decoded.rects[r]->ass) continue;
-              subtitle_fragment.data = decoded.rects[r]->ass;
-              subtitles.push_back(subtitle_fragment);
-            }
-            avsubtitle_free(&decoded);
+      if (!have_ready_video) {
+        int ret;
+        if (software) {
+          ret = next_packet(false, packet);
+          if (ret == AVERROR(ENOBUFS)) {
+            backpressure = true;
+            break;
           }
         } else {
-          std::string subtitle_data;
-          subtitle_data.assign((char*)packet->data, packet->size);
-          subtitle_fragment.data = subtitle_data;
-          subtitles.push_back(subtitle_fragment);
+          packet = av_packet_alloc();
+          ret = av_read_frame(input_format_context, packet);
         }
-        av_packet_free(&packet);
-        continue;
-      }
-
-      if (packet->stream_index >= number_of_streams
-          || streams_list[packet->stream_index] < 0) {
-        av_packet_free(&packet);
-        continue;
-      }
-
-      AVStream* out_stream = output_format_context->streams[streams_list[packet->stream_index]];
-
-      // The map is not only for deciding what to keep, it has to be applied to the packet: the muxer reads
-      // stream_index off the packet and rejects anything past the end of ITS stream list. This was silent
-      // for as long as the two numberings happened to agree, which they do whenever video comes first and
-      // only trailing streams are dropped. Hand it a file whose four audio tracks precede the video and
-      // every video packet is refused as "Invalid packet stream index: 4", for an mp4 with no video in it.
-      packet->stream_index = streams_list[packet->stream_index];
-
-      if (in_stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
-        if (needs_audio_transcoding && needs_transcoding_to_aac(in_stream->codecpar)) {
-          if (transcode_audio(packet, out_stream) < 0) {
-            printf("ERROR: could not transcode audio\n");
+        if (ret < 0) {
+          av_packet_free(&packet);
+          if (ret == AVERROR_EXIT) {
+            ReadResult cancelled_result;
+            cancelled_result.cancelled = true;
+            read_data_function = val::undefined();
+            return cancelled_result;
           }
-        } else if (!filter_audio_packet()) {
-          printf("ERROR: could not filter audio packet\n");
-        } else {
-          av_packet_rescale_ts(packet, in_stream->time_base, out_stream->time_base);
-
-          clamp_monotonic_dts(packet, last_audio_dts, read_clamped_audio_dts, total_clamped_audio_dts, "audio");
-
-          if ((ret = flush_pending_audio(packet->dts)) < 0) {
-            printf("ERROR: could not write interleaved frame | %s \n", av_err2str(ret));
+          if (ret == AVERROR_EOF) {
+            if (!unset_video_dts.empty()) {
+              resolve_unset_video_dts(AV_NOPTS_VALUE);
+              continue;
+            }
+            // Once, and only once. av_write_trailer frees and NULLs s->priv_data on its way out
+            // (lavf mux.c), so a second call reaches movenc with a null MOVMuxContext and dereferences
+            // it. Under emcc without SAFE_HEAP that reads as zeros rather than trapping, which clears
+            // FF_MOV_FLAG_FRAGMENT and sends the muxer down the non-fragmented branch, emitting a
+            // degenerate moov into the output as if it were a media segment. Reachable because seek()
+            // ends by calling read(), so a seek that lands at the end finalizes the muxer, and a read
+            // that follows finalizes it again.
+            if (!output_finalized && (!software || audio_index >= 0)) {
+              if (software && needs_audio_transcoding) {
+                auto* stream = output_format_context->streams[streams_list[audio_index]];
+                if (transcode_audio(nullptr, stream) < 0 ||
+                    (audio_resampler && encode_audio(nullptr, stream) < 0) ||
+                    send_audio_frame_to_encoder(nullptr, stream) < 0)
+                  throw runtime_error("AAC drain failed");
+              }
+              if (flush_pending_audio(AV_NOPTS_VALUE) < 0) {
+                printf("Error writing final audio frame\n");
+              }
+              if (flush_pending_video(AV_NOPTS_VALUE) < 0) {
+                printf("Error writing final video frame\n");
+              }
+              avio_flush(output_format_context->pb);
+              av_write_trailer(output_format_context);
+              output_finalized = true;
+            }
+            finished = true;
+            break;
           }
-          pending_audio = packet;
-          packet = nullptr;
+          if (software) throw runtime_error(ffmpegErrStr(ret));
+          break;
+        }
+
+        AVStream* in_stream  = input_format_context->streams[packet->stream_index];
+
+        if (const int64_t offset = offset_in(in_stream->time_base)) {
+          if (packet->pts != AV_NOPTS_VALUE) packet->pts -= offset;
+          if (packet->dts != AV_NOPTS_VALUE) packet->dts -= offset;
+        }
+
+        if (in_stream->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
+          SubtitleFragment subtitle_fragment;
+          subtitle_fragment.streamIndex = packet->stream_index;
+          subtitle_fragment.isHeader = false;
+          subtitle_fragment.start = av_rescale_q(packet->pts, in_stream->time_base, { 1, 1000 });
+          subtitle_fragment.end   = subtitle_fragment.start + av_rescale_q(packet->duration, in_stream->time_base, { 1, 1000 });
+          if (AVCodecContext* text = text_subtitle_decoder(packet->stream_index)) {
+            AVSubtitle decoded;
+            int got = 0;
+            if (avcodec_decode_subtitle2(text, &decoded, &got, packet) >= 0 && got) {
+              for (unsigned r = 0; r < decoded.num_rects; r++) {
+                if (!decoded.rects[r]->ass) continue;
+                subtitle_fragment.data = decoded.rects[r]->ass;
+                subtitles.push_back(subtitle_fragment);
+              }
+              avsubtitle_free(&decoded);
+            }
+          } else {
+            std::string subtitle_data;
+            subtitle_data.assign((char*)packet->data, packet->size);
+            subtitle_fragment.data = subtitle_data;
+            subtitles.push_back(subtitle_fragment);
+          }
+          av_packet_free(&packet);
           continue;
         }
-        av_packet_unref(packet);
-        av_packet_free(&packet);
-        continue;
+
+        if (packet->stream_index >= number_of_streams
+            || streams_list[packet->stream_index] < 0) {
+          av_packet_free(&packet);
+          continue;
+        }
+
+        AVStream* out_stream = output_format_context->streams[streams_list[packet->stream_index]];
+
+        // The map is not only for deciding what to keep, it has to be applied to the packet: the muxer reads
+        // stream_index off the packet and rejects anything past the end of ITS stream list. This was silent
+        // for as long as the two numberings happened to agree, which they do whenever video comes first and
+        // only trailing streams are dropped. Hand it a file whose four audio tracks precede the video and
+        // every video packet is refused as "Invalid packet stream index: 4", for an mp4 with no video in it.
+        packet->stream_index = streams_list[packet->stream_index];
+
+        if (in_stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+          if (needs_audio_transcoding && needs_transcoding_to_aac(in_stream->codecpar)) {
+            if (transcode_audio(packet, out_stream) < 0) {
+              printf("ERROR: could not transcode audio\n");
+            }
+          } else if (!filter_audio_packet()) {
+            printf("ERROR: could not filter audio packet\n");
+          } else {
+            av_packet_rescale_ts(packet, in_stream->time_base, out_stream->time_base);
+
+            clamp_monotonic_dts(packet, last_audio_dts, read_clamped_audio_dts, total_clamped_audio_dts, "audio");
+
+            if ((ret = flush_pending_audio(packet->dts)) < 0) {
+              printf("ERROR: could not write interleaved frame | %s \n", av_err2str(ret));
+            }
+            pending_audio = packet;
+            packet = nullptr;
+            continue;
+          }
+          av_packet_unref(packet);
+          av_packet_free(&packet);
+          continue;
+        }
+
+        // taken before the rescale, which reinterprets both fields in the output's time base
+        const double packet_seconds = packet->duration * av_q2d(in_stream->time_base);
+        const int64_t packet_pos = packet->pos;
+        av_packet_rescale_ts(packet, in_stream->time_base, out_stream->time_base);
+
+        video_item = {
+          packet,
+          packet_seconds,
+          packet_pos,
+          out_stream->time_base,
+          in_stream->avg_frame_rate,
+          in_stream->r_frame_rate,
+        };
+        packet = nullptr;
+
+        if (video_item.packet->dts == AV_NOPTS_VALUE) {
+          unset_video_dts.push_back(video_item);
+          if (unset_video_dts.size() >= MAX_UNSET_VIDEO_DTS) {
+            resolve_unset_video_dts(AV_NOPTS_VALUE);
+          }
+          continue;
+        }
+        if (!unset_video_dts.empty()) {
+          resolve_unset_video_dts(video_item.packet->dts);
+          ready_video.push_back(video_item);
+          continue;
+        }
       }
 
-      bool is_keyframe = packet->flags & AV_PKT_FLAG_KEY;
-
-      // taken before the rescale, which reinterprets both fields in the output's time base
-      const double packet_seconds = packet->duration * av_q2d(in_stream->time_base);
-      const int64_t packet_pos = packet->pos;
+      AVPacket* vpkt = video_item.packet;
+      const double packet_seconds = video_item.seconds;
+      const int64_t packet_pos = video_item.pos;
+      const AVRational out_time_base = video_item.out_time_base;
+      bool is_keyframe = vpkt->flags & AV_PKT_FLAG_KEY;
 
       duration += packet_seconds;
-      av_packet_rescale_ts(packet, in_stream->time_base, out_stream->time_base);
 
-      clamp_monotonic_dts(packet, last_video_dts, read_clamped_video_dts, total_clamped_video_dts, "video");
+      clamp_monotonic_dts(vpkt, last_video_dts, read_clamped_video_dts, total_clamped_video_dts, "video");
 
-      if (packet->pts == AV_NOPTS_VALUE && packet->dts != AV_NOPTS_VALUE) {
-        packet->pts = packet->dts;
+      if (vpkt->pts == AV_NOPTS_VALUE && vpkt->dts != AV_NOPTS_VALUE) {
+        vpkt->pts = vpkt->dts;
       }
 
       if (is_keyframe) {
@@ -2429,8 +2553,8 @@ public:
 
         duration = 0;
 
-        pts = packet->pts * av_q2d(out_stream->time_base);
-        pos = packet->pos;
+        pts = vpkt->pts * av_q2d(out_time_base);
+        pos = vpkt->pos;
       }
 
       /*
@@ -2445,14 +2569,13 @@ public:
        * and length, but only while serving a seek. See SEEK_FRAGMENT_WINDOW for why length cutting is
        * not worth doing the rest of the time.
        */
-      ret = flush_pending_video(packet->dts);
+      int ret = flush_pending_video(vpkt->dts);
       if (ret < 0) {
+        // Pending was rejected and freed; keep the incoming packet so one muxer error cannot drop two frames.
         printf("Error writing frame: %s\n", ffmpegErrStr(ret).c_str());
-        av_packet_free(&packet);
-        break;
       }
 
-      const double packet_pts_seconds = packet->pts * av_q2d(out_stream->time_base);
+      const double packet_pts_seconds = vpkt->pts * av_q2d(out_time_base);
       const bool cutting_on_length =
         cut_on_length_until >= 0 && packet_pts_seconds < cut_on_length_until;
       /*
@@ -2467,7 +2590,7 @@ public:
        */
       const bool past_reorder =
         frag_max_pts == AV_NOPTS_VALUE ||
-        (packet->pts != AV_NOPTS_VALUE && packet->pts > frag_max_pts);
+        (vpkt->pts != AV_NOPTS_VALUE && vpkt->pts > frag_max_pts);
       const bool close_now =
         frag_open && frag_seconds > 0 &&
         (is_keyframe || (cutting_on_length && frag_seconds >= FRAGMENT_SECONDS && past_reorder));
@@ -2486,8 +2609,7 @@ public:
         frag_max_pts = AV_NOPTS_VALUE;
       }
 
-      pending_video = { packet, packet_pts_seconds, packet_pos, packet_seconds, out_stream->time_base };
-      packet = nullptr;
+      pending_video = { vpkt, packet_pts_seconds, packet_pos, packet_seconds, out_time_base };
 
       if (wrote) {
         wrote = false;

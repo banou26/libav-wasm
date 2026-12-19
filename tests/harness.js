@@ -149,6 +149,10 @@ const readMp4 = (state, buffer, collect) => {
           if (flags & 0x800) { composition = signed ? view.getInt32(at) : view.getUint32(at); at += 4 }
           const pts = (dts + composition) / track.timescale
           state.samples[track.kind].push(pts)
+          if (track.kind === 'video') {
+            state.videoDts?.push(dts)
+            state.videoCompositions?.push(composition)
+          }
           if (track.kind === 'audio') {
             state.audioDts?.push(dts)
             state.audioDurations?.push(duration)
@@ -556,6 +560,145 @@ window.harness = {
       patchedAt,
       baseline: await run(original, false),
       patched: await run(patched, true),
+    }
+  },
+
+  /**
+   * Compares a full-pass open-GOP fragment against seeking directly into that open GOP, verifying that
+   * unset post-seek DTSs are backfilled cleanly with zero dropped leading or trailing reference pictures
+   * and that MSE seeks to `target` cleanly without hanging or erroring.
+   */
+  async openGopSeek(name, { target = 3.5, reads = 12 } = {}) {
+    const { length, read } = await sourceFor(name)
+    const runPass = async (seekTarget) => {
+      const remuxer = await makeRemuxer(common(length, read))
+      try {
+        const init = await remuxer.init()
+        const state = {
+          tracks: new Map(), defaults: new Map(), editLists: 0,
+          samples: { video: [], audio: [] }, videoFragments: [],
+          videoDts: [], videoCompositions: [],
+        }
+        const chunks = []
+        let clampedVideoDts = 0
+        const record = (chunk) => {
+          clampedVideoDts += chunk.clampedVideoDts ?? 0
+          if (chunk.data?.byteLength) {
+            chunks.push(chunk.data)
+            readMp4(state, chunk.data, true)
+          }
+        }
+        readMp4(state, init.data, seekTarget === undefined)
+        if (seekTarget !== undefined) {
+          record(await remuxer.seek(seekTarget))
+        }
+        for (let i = 0; i < reads; i++) {
+          const chunk = await remuxer.read()
+          record(chunk)
+          if (chunk.finished) break
+        }
+        const offset = init.timestampOffset ?? 0
+        let nonMonotonicVideoDts = 0
+        for (let i = 1; i < state.videoDts.length; i++) {
+          if (state.videoDts[i] <= state.videoDts[i - 1]) nonMonotonicVideoDts++
+        }
+        return {
+          init,
+          chunks,
+          clampedVideoDts,
+          nonMonotonicVideoDts,
+          negativeComposition: state.videoCompositions.filter((c) => c < 0).length,
+          video: state.samples.video.map((t) => Math.round((t + offset) * 1000) / 1000),
+          videoFragments: state.videoFragments.map((f) => f.map((t) => Math.round((t + offset) * 1000) / 1000)),
+        }
+      } finally { await remuxer.destroy() }
+    }
+
+    const full = await runPass(undefined)
+    const sought = await runPass(target)
+    const fullGop = full.videoFragments.find((f) => {
+      const min = Math.min(...f)
+      const max = Math.max(...f)
+      return min <= target && max >= target
+    })
+    if (!fullGop) {
+      throw new Error(`no full-pass GOP covers target=${target}; fragments=${JSON.stringify(full.videoFragments.map((f) => [Math.min(...f), Math.max(...f)]))}`)
+    }
+    const soughtSet = new Set(sought.video)
+    const missingFromSought = fullGop.filter((pts) => !soughtSet.has(pts))
+    const codecs = [sought.init.info.output.videoMimeType, sought.init.info.output.audioMimeType].filter(Boolean).join(',')
+    const mime = `video/mp4; codecs="${codecs}"`
+    const mseSupported = MediaSource.isTypeSupported(mime)
+    let mse = { supported: mseSupported }
+    if (mseSupported) {
+      const decodeFrame = (initData, chunkList) => new Promise((resolve) => {
+        const source = new MediaSource()
+        const video = document.createElement('video')
+        video.muted = true
+        video.playsInline = true
+        video.width = 320
+        video.height = 240
+        document.body.appendChild(video)
+        video.src = URL.createObjectURL(source)
+        const timer = setTimeout(() => finish({ supported: true, error: 'timed out waiting for seeked' }), 15_000)
+        const finish = (out) => {
+          clearTimeout(timer)
+          URL.revokeObjectURL(video.src)
+          video.remove()
+          resolve(out)
+        }
+        video.addEventListener('error', () => finish({ supported: true, error: `video error ${video.error?.code}: ${video.error?.message}` }), { once: true })
+        source.addEventListener('sourceopen', async () => {
+          try {
+            const buffer = source.addSourceBuffer(mime)
+            buffer.timestampOffset = sought.init.timestampOffset ?? 0
+            const push = (data) => new Promise((done, fail) => {
+              buffer.addEventListener('updateend', done, { once: true })
+              buffer.addEventListener('error', () => fail(new Error('appendBuffer failed')), { once: true })
+              buffer.appendBuffer(data)
+            })
+            await push(initData)
+            for (const chunk of chunkList) await push(chunk)
+            await new Promise((done) => {
+              if (video.readyState >= 1) return done()
+              video.addEventListener('loadedmetadata', done, { once: true })
+            })
+            await new Promise((done) => {
+              video.addEventListener('seeked', done, { once: true })
+              video.currentTime = target
+            })
+            const canvas = document.createElement('canvas')
+            canvas.width = video.videoWidth || 320
+            canvas.height = video.videoHeight || 240
+            const ctx = canvas.getContext('2d')
+            ctx.drawImage(video, 0, 0)
+            const { data } = ctx.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1)
+            finish({
+              supported: true,
+              readyState: video.readyState,
+              currentTime: video.currentTime,
+              width: video.videoWidth,
+              height: video.videoHeight,
+              pixel: { r: data[0], g: data[1], b: data[2] },
+            })
+          } catch (error) {
+            finish({ supported: true, error: String(error).slice(0, 200) })
+          }
+        }, { once: true })
+      })
+      const fullMse = await decodeFrame(full.init.data, full.chunks)
+      mse = { ...(await decodeFrame(sought.init.data, sought.chunks)), fullPixel: fullMse.pixel, fullError: fullMse.error }
+    }
+
+    return {
+      videoMimeType: sought.init.info.output.videoMimeType,
+      fullGopCount: fullGop.length,
+      soughtCount: sought.video.length,
+      missingFromSought,
+      clampedVideoDts: sought.clampedVideoDts,
+      nonMonotonicVideoDts: sought.nonMonotonicVideoDts,
+      negativeComposition: sought.negativeComposition,
+      mse,
     }
   },
 

@@ -160,6 +160,18 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none', '-crf', '18', '-pix_fmt', 'yuv420p10le', '-c:a', 'aac'],
   },
   {
+    name: 'hevc10-opengop-aac.mkv',
+    why: 'open-GOP HEVC CRA+RASL seeks emit unset DTS on the first two packets before lower DTSs, dropping reference pictures',
+    seconds: 10,
+    inputs: inputs(`${WIDTH}x${HEIGHT}`, 24),
+    args: [
+      '-vf', colourByTime,
+      '-c:v', 'libx265', '-preset', 'medium', '-crf', '24', '-pix_fmt', 'yuv420p10le',
+      '-x265-params', 'open-gop=1:radl=0:bframes=4:b-pyramid=1:keyint=24:min-keyint=24:scenecut=0:log-level=none',
+      '-c:a', 'aac',
+    ],
+  },
+  {
     name: 'h264-aac.mp4',
     why: 'mov time_base is not 1/1000, which is the only thing that made the unrescaled seek look correct',
     seconds: 30,

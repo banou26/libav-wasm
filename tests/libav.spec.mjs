@@ -298,6 +298,44 @@ test.describe('remuxing', () => {
     await expectPlays('h264-aac51.mkv', 6)
   })
 
+  test('seeking into an open HEVC CRA+RASL group preserves every packet without muxer errors', async ({ page }) => {
+    const { stdout } = await promisify(execFile)('ffprobe', [
+      '-v', 'error', '-select_streams', 'v', '-read_intervals', '3.5%+#6',
+      '-show_entries', 'packet=pts_time,dts_time,flags', '-of', 'json',
+      join(FIXTURE_DIR, 'hevc10-opengop-aac.mkv'),
+    ])
+    const probed = JSON.parse(stdout).packets
+    expect(probed[0]?.flags ?? '', 'fixture seek must land on a keyframe').toContain('K')
+    expect(probed[0]?.dts_time, 'fixture must reproduce unset post-seek DTS on packet 0').toBeUndefined()
+    expect(probed[1]?.dts_time, 'fixture must reproduce unset post-seek DTS on packet 1').toBeUndefined()
+    const keyPts = Number(probed[0].pts_time)
+    expect(Number(probed[1].pts_time), 'fixture must include leading RASL picture before keyframe PTS').toBeLessThan(keyPts)
+
+    await open(page)
+    const consoleLogs = []
+    const onConsole = (msg) => consoleLogs.push(msg.text())
+    page.on('console', onConsole)
+    try {
+      const result = await page.evaluate(() => window.harness.openGopSeek('hevc10-opengop-aac.mkv', { target: 3.5, reads: 12 }))
+      expect(result.videoMimeType).toMatch(/^hev1\.|^hvc1\./)
+      expect(consoleLogs.filter((line) => /Timestamps are unset|non monotonically increasing dts|Error writing frame/i.test(line))).toEqual([])
+      expect(result.clampedVideoDts).toBe(0)
+      expect(result.nonMonotonicVideoDts).toBe(0)
+      expect(result.negativeComposition).toBe(0)
+      expect(result.missingFromSought, `dropped packets from open GOP: ${JSON.stringify(result.missingFromSought)}`).toEqual([])
+      if (result.mse.supported) {
+        expect(result.mse.fullError, `full-pass MSE decode failed: ${result.mse.fullError}`).toBeUndefined()
+        expect(result.mse.error, `MSE seek failed: ${result.mse.error}`).toBeUndefined()
+        expect(result.mse.readyState).toBeGreaterThanOrEqual(2)
+        for (const ch of ['r', 'g', 'b']) {
+          expect(Math.abs(result.mse.pixel[ch] - result.mse.fullPixel[ch]), `channel ${ch}: sought=${JSON.stringify(result.mse.pixel)} full=${JSON.stringify(result.mse.fullPixel)}`).toBeLessThanOrEqual(4)
+        }
+      }
+    } finally {
+      page.off('console', onConsole)
+    }
+  })
+
   test('supportedAudioCodecs and makeRemuxer probe ManagedMediaSource when MediaSource is absent', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(async () => {
