@@ -52,6 +52,13 @@ const TWO_EDITIONS = [
   [['Cold Open', '00:00:00.000'], ['OP', '00:00:02.500'], ['Part A', '00:00:03.500'], ['Ending', '00:00:05.490'], ['Epilogue', '00:00:08.500']],
 ]
 
+/** Four 10-bit gray bands: PQ codes for 0, 100, 203 and 1000 nits, tagged BT.2020 PQ. */
+const pqBands = [
+  '-filter:v', "format=yuv420p10le,geq=lum='if(lt(X,W/4),64,if(lt(X,W/2),509,if(lt(X,3*W/4),573,723)))':cb=512:cr=512,"
+    + 'setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv',
+  '-g', String(GOP), '-pix_fmt', 'yuv420p10le',
+]
+
 /**
  * Each entry names the bug it exists to catch. `strict` is for encoders ffmpeg marks experimental.
  */
@@ -250,6 +257,37 @@ export const FIXTURES = [
     seconds: 5,
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none', '-crf', '20', '-pix_fmt', 'yuv444p', '-c:a', 'aac'],
+  },
+  {
+    name: 'hevc-pq.mkv',
+    why: 'the usual HDR release: libav decodes its thumbnails, which came out as the PQ codes, gray and dim',
+    seconds: 6,
+    inputs: inputs(),
+    args: [...pqBands, '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none:colorprim=9:transfer=16:colormatrix=9:range=limited', '-crf', '10', '-c:a', 'aac'],
+  },
+  {
+    name: 'vp9-pq.webm',
+    why: 'a VP9 stream says nothing about PQ, only the container does, so WebCodecs was never told',
+    seconds: 6,
+    inputs: inputs(),
+    args: [...pqBands, '-c:v', 'libvpx-vp9', '-profile:v', '2', '-deadline', 'realtime', '-cpu-used', '8', '-crf', '10', '-b:v', '0', '-c:a', 'libopus'],
+  },
+  {
+    name: 'av1-pq.webm',
+    why: 'an AV1 stream does say PQ, so Chromium converted it with a curve of its own',
+    seconds: 6,
+    inputs: inputs(),
+    args: [...pqBands, '-c:v', 'libsvtav1', '-preset', '10', '-crf', '10', '-c:a', 'libopus'],
+  },
+  {
+    name: 'hevc-709.mkv',
+    why: 'thumbnails libav decodes assumed BT.601, which shifts the colours of everything in HD',
+    seconds: 6,
+    inputs: inputs(),
+    args: [
+      '-filter:v', "geq=r=200:g=40:b=40,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
+      '-g', String(GOP), '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none:colorprim=1:transfer=1:colormatrix=1:range=limited', '-crf', '10', '-c:a', 'aac',
+    ],
   },
   {
     name: 'vp9-opus.webm',

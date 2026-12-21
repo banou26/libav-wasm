@@ -5,6 +5,7 @@ export type { DecodedVideoFrame, ReadVideoOptions, ReadVideoResult, VideoInfo } 
 import { MediaSource } from '@banou/ponyfill/media-source'
 import { expose, transfer } from 'osra'
 export * from './utils'
+export { sdrMapper } from './sdr'
 
 /**
  * The codecs a browser might take in an mp4, and the string to ask about each one by.

@@ -27,15 +27,17 @@ const common = (length, read, workerUrl) => ({
 })
 
 /** the centre pixel of a fixture frame encodes the second it came from; see scripts/fixtures.mjs */
-const centrePixel = async (png) => {
+/** `row` adds the pixels at those fractions of the width, halfway down. */
+const centrePixel = async (png, row = []) => {
   const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }))
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
   const context = canvas.getContext('2d')
   context.drawImage(bitmap, 0, 0)
   const { data } = context.getImageData(Math.floor(bitmap.width / 2), Math.floor(bitmap.height / 2), 1, 1)
   const size = { width: bitmap.width, height: bitmap.height }
+  const pixels = row.map(x => [...context.getImageData(Math.floor(bitmap.width * x), Math.floor(bitmap.height / 2), 1, 1).data.slice(0, 3)])
   bitmap.close()
-  return { r: data[0], g: data[1], b: data[2], ...size }
+  return { r: data[0], g: data[1], b: data[2], ...size, pixels }
 }
 
 /** Top-level ISO BMFF fourcc types in order (at most `limit`). */
@@ -316,7 +318,7 @@ window.harness = {
     } finally { await remuxer.destroy() }
   },
 
-  async thumbnails(name, times, { workerUrl, viaRemuxer = false } = {}) {
+  async thumbnails(name, times, { workerUrl, viaRemuxer = false, row } = {}) {
     const { length, read } = await sourceFor(name)
     const make = viaRemuxer ? makeRemuxer : makeThumbnailer
     const instance = await make(common(length, read, workerUrl))
@@ -326,7 +328,7 @@ window.harness = {
       for (const t of times) {
         try {
           const png = await instance.readKeyframe(t)
-          shots.push({ t, bytes: png.byteLength, ...(await centrePixel(png)) })
+          shots.push({ t, bytes: png.byteLength, ...(await centrePixel(png, row)) })
         } catch (error) {
           shots.push({ t, error: String(error).slice(0, 160) })
         }

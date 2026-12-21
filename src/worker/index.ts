@@ -4,6 +4,7 @@ import { expose, transfer } from 'osra'
 import WASMModule from 'libav'
 // @ts-ignore
 import WASMModuleJSPI from 'libav-jspi'
+import { convertsColors, pictureColors, sdrMapper } from '../sdr'
 
 /** FFmpeg colour names (including "unknown" for unspecified values) and visible pixel dimensions. */
 type VideoFormat = {
@@ -544,11 +545,43 @@ const resolvers = {
     // is not a preference here, it is the only correct one. Falling back to a HARDWARE one was silently
     // wrong: measured on Chrome 146, hevc main and main10 are supported but never with prefer-software, so
     // every hevc thumbnail came back as the first frame of the file. libav decodes it correctly instead.
-    const chooseDecoder = async (codec: string, description: ArrayBuffer) => {
-      if (!hasWebCodecs) return
+    //
+    // HDR and BT.2020 pictures come from libav too, since it hands over the file's own codes. What a WebCodecs frame
+    // draws as depends on the browser and the codec: WebKit 26.5 converts VP9 and AV1 but not hevc, Chromium converts
+    // VP9 only when told, Firefox nothing (2026-12-22). Only av1 has no decoder in this build.
+    const chooseDecoder = async (codec: string, description: ArrayBuffer, info: VideoInfo) => {
+      const mapper = sdrMapper(info)
+      const colorSpace = mapper && pictureColors(info)
+      if (colorSpace && convertsColors(colorSpace)) tagged = colorSpace
+      else toSdr = mapper
+      if (!hasWebCodecs || (mapper && !codec.startsWith('av01'))) return
       const swConfig: VideoDecoderConfig = { codec, description, hardwareAcceleration: 'prefer-software' }
       useWebCodecs = await VideoDecoder.isConfigSupported(swConfig).then(res => res.supported === true, () => false)
       if (useWebCodecs) decoderConfig = swConfig
+    }
+
+    // How an HDR or BT.2020 picture becomes SDR: tagged with its colours, so that the browser converts it with the curve
+    // it shows the film with, or by `toSdr` where the browser leaves that out.
+    let tagged: VideoColorSpaceInit | undefined
+    let toSdr: ReturnType<typeof sdrMapper>
+    const thumbnailPng = async (picture: VideoFrame | ImageData) => {
+      const { canvas, context } = ensureCanvas()
+      if ('close' in picture) {
+        context.drawImage(picture, 0, 0, canvas.width, canvas.height)
+        picture.close()
+      } else context.putImageData(picture, 0, 0)
+      if (toSdr) {
+        const image = context.getImageData(0, 0, canvas.width, canvas.height)
+        const { data } = image
+        for (let i = 0; i < data.length; i += 4) {
+          const [r, g, b] = toSdr(data[i]! / 255, data[i + 1]! / 255, data[i + 2]! / 255)
+          data[i] = r * 255
+          data[i + 1] = g * 255
+          data[i + 2] = b * 255
+        }
+        context.putImageData(image, 0, 0)
+      }
+      return (await canvas.convertToBlob()).arrayBuffer()
     }
 
     // Track selection may arrive while wasm is suspended in a range read.
@@ -568,12 +601,12 @@ const resolvers = {
       init: async (read: ReadFunction) => {
         applyAudioIndex()
         const initResult = await remuxer.init(readToWasmRead(read))
-        if (video !== 'software') await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata)
+        if (video !== 'software') await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata, initResult.videoInfo)
         return initResult
       },
       initThumbnail: async (read: ReadFunction) => {
         const initResult = await remuxer.initThumbnail(readToWasmRead(read))
-        await chooseDecoder(initResult.videoMimeType, initResult.videoExtradata)
+        await chooseDecoder(initResult.videoMimeType, initResult.videoExtradata, initResult.videoInfo)
         return initResult
       },
       seek: (read: ReadFunction, timestamp: number) => {
@@ -618,10 +651,12 @@ const resolvers = {
         // which repeats the first frame. The build already carries h264, hevc and swscale, so this costs
         // nothing extra and the caller cannot tell the paths apart. Slower, which is right for a preview.
         if (!useWebCodecs) {
-          const { canvas, context } = ensureCanvas()
-          const decoded = await remuxer.decodeKeyframe(readToWasmRead(read), timestamp, canvas.width, canvas.height)
-          context.putImageData(new ImageData(new Uint8ClampedArray(decoded.data), decoded.width, decoded.height), 0, 0)
-          return canvas.convertToBlob().then(blob => blob.arrayBuffer())
+          const { width, height } = ensureCanvas().canvas
+          const { data } = await remuxer.decodeKeyframe(readToWasmRead(read), timestamp, width, height)
+          const rgba = new Uint8ClampedArray(data)
+          return thumbnailPng(tagged
+            ? new VideoFrame(rgba, { format: 'RGBA', codedWidth: width, codedHeight: height, timestamp: 0, colorSpace: tagged })
+            : new ImageData(rgba, width, height))
         }
         const readResult = await remuxer.readKeyframe(readToWasmRead(read), timestamp)
         if (!readResult.data?.byteLength) throw new Error('empty keyframe data')
@@ -631,7 +666,6 @@ const resolvers = {
           if (!decoderConfig) throw new Error('decoder not configured')
           videoDecoder.configure(decoderConfig)
         }
-        const { canvas, context } = ensureCanvas()
         const videoFramePromise = new Promise<VideoFrame>((resolve, reject) => {
           videoFrameResolve = resolve
           videoFrameReject = reject
@@ -643,9 +677,7 @@ const resolvers = {
           data: readResult.data
         }))
         const [videoFrame] = await Promise.all([videoFramePromise, videoDecoder.flush()])
-        context.drawImage(videoFrame, 0, 0, 200 * 16/9, 200)
-        videoFrame.close()
-        return canvas.convertToBlob().then(blob => blob.arrayBuffer())
+        return thumbnailPng(videoFrame)
       }
     }
   }

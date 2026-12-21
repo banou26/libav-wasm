@@ -260,11 +260,6 @@ public:
   const AVCodec *video_decoder_avc = nullptr;
   AVCodecContext *video_decoder_avcc = nullptr;
   SwsContext *thumbnail_sws = nullptr;
-  int thumbnail_sws_source_width = 0;
-  int thumbnail_sws_source_height = 0;
-  AVPixelFormat thumbnail_sws_source_format = AV_PIX_FMT_NONE;
-  int thumbnail_sws_width = 0;
-  int thumbnail_sws_height = 0;
   std::vector<uint8_t> thumbnail_vector;
 
   // only ever aac_adtstoasc, and only for an input that hands over ADTS; null the rest of the time
@@ -1979,31 +1974,24 @@ public:
       return result;
     }
 
-    AVPixelFormat source_format = (AVPixelFormat)frame->format;
-    if (!thumbnail_sws
-        || thumbnail_sws_source_width != frame->width
-        || thumbnail_sws_source_height != frame->height
-        || thumbnail_sws_source_format != source_format
-        || thumbnail_sws_width != out_width
-        || thumbnail_sws_height != out_height) {
-      sws_freeContext(thumbnail_sws);
-      thumbnail_sws = sws_getContext(
-        frame->width, frame->height, source_format,
-        out_width, out_height, AV_PIX_FMT_RGBA,
-        SWS_BILINEAR, nullptr, nullptr, nullptr
-      );
-      thumbnail_sws_source_width = frame->width;
-      thumbnail_sws_source_height = frame->height;
-      thumbnail_sws_source_format = source_format;
-      thumbnail_sws_width = out_width;
-      thumbnail_sws_height = out_height;
-    }
+    thumbnail_sws = sws_getCachedContext(
+      thumbnail_sws, frame->width, frame->height, (AVPixelFormat)frame->format,
+      out_width, out_height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr
+    );
 
     if (!thumbnail_sws) {
       av_frame_free(&frame);
       read_data_function = val::undefined();
       return result;
     }
+
+    // swscale assumes limited range BT.601 unless told. Untagged video follows the player: 709 above SD.
+    AVColorSpace matrix = frame->colorspace;
+    if (matrix == AVCOL_SPC_UNSPECIFIED) matrix = frame->height > 576 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
+    sws_setColorspaceDetails(
+      thumbnail_sws, sws_getCoefficients(matrix), frame->color_range == AVCOL_RANGE_JPEG,
+      sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16
+    );
 
     thumbnail_vector.assign((size_t)out_width * (size_t)out_height * 4, 0);
     uint8_t* destination_data[4] = { thumbnail_vector.data(), nullptr, nullptr, nullptr };

@@ -749,6 +749,52 @@ test.describe('thumbnails', () => {
     expect(new Set(result.shots.map(s => secondFromRed(s.r))).size).toBe(times.length)
   })
 
+  // 0, 100, 203 and 1000 nits, which read 0, 130, 148 and 192 when nothing converts them. A preview has to look like the
+  // film, so where the browser converts HDR its own curve is the right one: Chromium puts 203 nits at 187.
+  const HDR_BANDS = [0.125, 0.375, 0.625, 0.875]
+  const expectBands = (shot, values) => {
+    expect(shot.error).toBeUndefined()
+    for (const [i, value] of values.entries()) {
+      for (const channel of shot.pixels[i]) expect(Math.abs(channel - value), `band ${i} is ${shot.pixels[i]}`).toBeLessThanOrEqual(5)
+    }
+  }
+  for (const name of ['hevc-pq.mkv', 'vp9-pq.webm', 'av1-pq.webm']) {
+    test(`an HDR keyframe looks like the browser shows the film: ${name}`, async ({ page }) => {
+      await open(page)
+      const { shots } = await page.evaluate(([n, row]) => window.harness.thumbnails(n, [2], { row }), [name, HDR_BANDS])
+      expectBands(shots[0], [0, 136, 187, 254])
+    })
+  }
+
+  // Firefox draws the codes as they are, and a browser without VideoFrame cannot be asked: BT.2390 puts 203 nits at 229
+  test('an HDR keyframe is converted here where the browser does not', async ({ page }) => {
+    await open(page)
+    const { shots } = await page.evaluate(
+      (row) => window.harness.thumbnails('hevc-pq.mkv', [2], { row, workerUrl: '/no-webcodecs-worker.js' }), HDR_BANDS,
+    )
+    expectBands(shots[0], [0, 187, 229, 255])
+  })
+
+  test('an HDR file opens, and gets converted previews, where VideoFrame does not know the HDR names', async ({ page }) => {
+    await open(page)
+    const workerUrl = '/old-videoframe-worker.js'
+    const film = await page.evaluate((url) => window.harness.remux('hevc-pq.mkv', { workerUrl: url }), workerUrl)
+    expect(film.segments.length).toBeGreaterThan(0)
+    const { shots } = await page.evaluate(
+      ([row, url]) => window.harness.thumbnails('hevc-pq.mkv', [2], { row, workerUrl: url }), [HDR_BANDS, workerUrl],
+    )
+    expectBands(shots[0], [0, 187, 229, 255])
+  })
+
+  test('a keyframe libav decodes keeps the colours of a BT.709 file', async ({ page }) => {
+    await open(page)
+    const { shots: [shot] } = await page.evaluate(() => window.harness.thumbnails('hevc-709.mkv', [2]))
+    expect(shot.error).toBeUndefined()
+    for (const [channel, value] of [['r', 200], ['g', 40], ['b', 40]]) {
+      expect(Math.abs(shot[channel] - value), `${channel} is ${shot[channel]}`).toBeLessThanOrEqual(5)
+    }
+  })
+
   test('the thumbnailer opens a file whose audio the muxer refuses', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.thumbnails('h264-truehd.mkv', [4, 8]))
