@@ -23,6 +23,8 @@ const findChrome = () => {
 
 const executablePath = findChrome()
 
+const port = process.env.LIBAV_TEST_PORT ?? '4599'
+
 // `--mute-audio` is output only, so it cannot change a result
 const chrome = {
   ...devices['Desktop Chrome'],
@@ -38,12 +40,12 @@ export default defineConfig({
   timeout: 120_000,
   reporter: process.env.CI ? 'list' : [['list'], ['html', { open: 'never' }]],
   use: {
-    baseURL: 'http://127.0.0.1:4599',
+    baseURL: `http://127.0.0.1:${port}`,
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'node tests/server.mjs 4599',
-    url: 'http://127.0.0.1:4599/build/index.js',
+    command: `node tests/server.mjs ${port}`,
+    url: `http://127.0.0.1:${port}/build/index.js`,
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,
   },
