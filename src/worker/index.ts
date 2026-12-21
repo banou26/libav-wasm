@@ -547,7 +547,7 @@ const resolvers = {
     // every hevc thumbnail came back as the first frame of the file. libav decodes it correctly instead.
     //
     // HDR and BT.2020 pictures come from libav too, since it hands over the file's own codes. What a WebCodecs frame
-    // draws as depends on the browser and the codec: WebKit 26.5 converts VP9 and AV1 but not hevc, Chromium converts
+    // draws as depends on the browser and the codec: WebKit 626 converts VP9 and AV1 but not hevc, Chromium converts
     // VP9 only when told, Firefox nothing (2026-12-22). Only av1 has no decoder in this build.
     const chooseDecoder = async (codec: string, description: ArrayBuffer, info: VideoInfo) => {
       const mapper = sdrMapper(info)
@@ -555,22 +555,28 @@ const resolvers = {
       if (colorSpace && convertsColors(colorSpace)) tagged = colorSpace
       else toSdr = mapper
       if (!hasWebCodecs || (mapper && !codec.startsWith('av01'))) return
-      const swConfig: VideoDecoderConfig = { codec, description, hardwareAcceleration: 'prefer-software' }
+      const swConfig: VideoDecoderConfig = {
+        codec, description, hardwareAcceleration: 'prefer-software',
+        // Firefox names its frames after this, and converts none. Safari 26 goes by the file, for `converted` to read.
+        colorSpace: toSdr && { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709' },
+      }
       useWebCodecs = await VideoDecoder.isConfigSupported(swConfig).then(res => res.supported === true, () => false)
       if (useWebCodecs) decoderConfig = swConfig
     }
 
-    // How an HDR or BT.2020 picture becomes SDR: tagged with its colours, so that the browser converts it with the curve
-    // it shows the film with, or by `toSdr` where the browser leaves that out.
+    // How an HDR or BT.2020 picture becomes SDR: tagged with its colours, so that the browser converts it as it does the
+    // film, or by `toSdr` where the browser leaves that out. Chrome also adapts a film to its MaxCLL, which no tag carries.
     let tagged: VideoColorSpaceInit | undefined
     let toSdr: ReturnType<typeof sdrMapper>
     const thumbnailPng = async (picture: VideoFrame | ImageData) => {
       const { canvas, context } = ensureCanvas()
+      // Safari 26 converts a frame its own decoder tagged (AV1, on a device with a chip for it), though not one tagged here
+      const converted = 'close' in picture && (picture.colorSpace.primaries as string) === 'bt2020'
       if ('close' in picture) {
         context.drawImage(picture, 0, 0, canvas.width, canvas.height)
         picture.close()
       } else context.putImageData(picture, 0, 0)
-      if (toSdr) {
+      if (toSdr && !converted) {
         const image = context.getImageData(0, 0, canvas.width, canvas.height)
         const { data } = image
         for (let i = 0; i < data.length; i += 4) {

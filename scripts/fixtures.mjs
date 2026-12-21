@@ -290,6 +290,23 @@ export const FIXTURES = [
     ],
   },
   {
+    name: 'hevc-untagged.mkv',
+    why: 'a widescreen 720p film with no colour tags is BT.709 to every browser, though it is not above 576 lines',
+    seconds: 4,
+    inputs: inputs('1280x536'),
+    args: [
+      '-filter:v', 'geq=r=200:g=40:b=40,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=colorspace=unknown:color_primaries=unknown:color_trc=unknown',
+      '-g', String(GOP), '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none', '-crf', '10', '-c:a', 'aac',
+    ],
+  },
+  {
+    name: 'rgb.nut',
+    why: 'swscale takes RGB through YUV and back, and used another matrix for each way above SD',
+    seconds: 4,
+    inputs: inputs('64x580', 1),
+    args: ['-filter:v', 'geq=r=200:g=40:b=40,format=bgr24', '-c:v', 'rawvideo', '-pix_fmt', 'bgr24', '-c:a', 'aac'],
+  },
+  {
     name: 'vp9-opus.webm',
     why: 'vp9 stores its level nowhere, so it is derived from the picture size and rate',
     seconds: 20,

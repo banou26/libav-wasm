@@ -780,20 +780,24 @@ test.describe('thumbnails', () => {
     const workerUrl = '/old-videoframe-worker.js'
     const film = await page.evaluate((url) => window.harness.remux('hevc-pq.mkv', { workerUrl: url }), workerUrl)
     expect(film.segments.length).toBeGreaterThan(0)
-    const { shots } = await page.evaluate(
-      ([row, url]) => window.harness.thumbnails('hevc-pq.mkv', [2], { row, workerUrl: url }), [HDR_BANDS, workerUrl],
-    )
-    expectBands(shots[0], [0, 187, 229, 255])
+    const preview = async (name) => (await page.evaluate(
+      ([n, row, url]) => window.harness.thumbnails(n, [2], { row, workerUrl: url }), [name, HDR_BANDS, workerUrl],
+    )).shots[0]
+    expectBands(await preview('hevc-pq.mkv'), [0, 187, 229, 255])
+    // as in Safari 26, which leaves a frame tagged here alone and converts those of its own decoder
+    expectBands(await preview('av1-pq.webm'), [0, 136, 187, 254])
   })
 
-  test('a keyframe libav decodes keeps the colours of a BT.709 file', async ({ page }) => {
-    await open(page)
-    const { shots: [shot] } = await page.evaluate(() => window.harness.thumbnails('hevc-709.mkv', [2]))
-    expect(shot.error).toBeUndefined()
-    for (const [channel, value] of [['r', 200], ['g', 40], ['b', 40]]) {
-      expect(Math.abs(shot[channel] - value), `${channel} is ${shot[channel]}`).toBeLessThanOrEqual(5)
-    }
-  })
+  for (const name of ['hevc-709.mkv', 'hevc-untagged.mkv', 'rgb.nut']) {
+    test(`a keyframe libav decodes keeps its colours: ${name}`, async ({ page }) => {
+      await open(page)
+      const { shots: [shot] } = await page.evaluate((n) => window.harness.thumbnails(n, [2]), name)
+      expect(shot.error).toBeUndefined()
+      for (const [channel, value] of [['r', 200], ['g', 40], ['b', 40]]) {
+        expect(Math.abs(shot[channel] - value), `${channel} is ${shot[channel]}`).toBeLessThanOrEqual(5)
+      }
+    })
+  }
 
   test('the thumbnailer opens a file whose audio the muxer refuses', async ({ page }) => {
     await open(page)

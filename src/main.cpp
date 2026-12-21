@@ -1987,10 +1987,13 @@ public:
 
     // swscale assumes limited range BT.601 unless told. Untagged video follows the player: 709 above SD.
     AVColorSpace matrix = frame->colorspace;
-    if (matrix == AVCOL_SPC_UNSPECIFIED) matrix = frame->height > 576 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
+    if (matrix == AVCOL_SPC_UNSPECIFIED) {
+      matrix = frame->width >= 1280 || frame->height > 576 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
+    }
+    // An RGB source goes to YUV with the second matrix and back with the first, so both have to be the same.
+    const int* coefficients = sws_getCoefficients(matrix);
     sws_setColorspaceDetails(
-      thumbnail_sws, sws_getCoefficients(matrix), frame->color_range == AVCOL_RANGE_JPEG,
-      sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16
+      thumbnail_sws, coefficients, frame->color_range == AVCOL_RANGE_JPEG, coefficients, 1, 0, 1 << 16, 1 << 16
     );
 
     thumbnail_vector.assign((size_t)out_width * (size_t)out_height * 4, 0);

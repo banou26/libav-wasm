@@ -94,9 +94,9 @@ export const pictureColors = ({ colorTransfer, colorPrimaries }: VideoInfo) => (
 }) as VideoColorSpaceInit
 
 /**
- * Whether drawing a picture of these colours on a canvas converts it to SDR, as Chromium 151 and WebKit 26.5 do and
- * Firefox does not (2026-12-22). Asked with a grayish red, which PQ, HLG and BT.2020 all move. Never throws, though a
- * browser may lack VideoFrame or refuse the names of these colours: this runs while a file opens.
+ * Whether drawing a picture of these colours on a canvas converts it to SDR, as Chromium 151 and Safari 27 do, and
+ * Firefox and Safari 26 do not (2026-12-22). Asked with a grayish red, which PQ, HLG and BT.2020 all move. Never throws,
+ * though a browser may lack VideoFrame or refuse the names of these colours: this runs while a file opens.
  */
 export const convertsColors = (colorSpace: VideoColorSpaceInit) => {
   try {
