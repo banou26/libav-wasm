@@ -200,6 +200,19 @@ export const FIXTURES = [
     ],
   },
   {
+    name: 'hevc-layers.mkv',
+    why: 'three temporal layers: HEVC marks a picture as unneeded that only pictures of a higher layer need',
+    seconds: 4,
+    layerHevc: true,
+    inputs: inputs(`${WIDTH}x${HEIGHT}`, 24),
+    args: [
+      '-vf', "geq=lum='mod(X+4*N,256)':cb=128:cr=128",
+      '-c:v', 'libx265', '-preset', 'fast', '-crf', '28', '-pix_fmt', 'yuv420p',
+      '-x265-params', 'keyint=96:min-keyint=96:scenecut=0:bframes=3:b-adapt=0:b-pyramid=1:ref=1:info=0:repeat-headers=0:log-level=none',
+      '-c:a', 'aac',
+    ],
+  },
+  {
     name: 'h264-aac.mp4',
     why: 'mov time_base is not 1/1000, which is the only thing that made the unrescaled seek look correct',
     seconds: 30,
@@ -522,7 +535,7 @@ ${chapters.map(([title, start], index) => `  <ChapterAtom><ChapterUID>${(edition
 
 /** the spec decides the bytes, so its hash decides whether a cached fixture is still valid */
 const specHash = (fixture) =>
-  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.attachment ? [fixture.attachment] : [])])).digest('hex').slice(0, 16)
+  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.layerHevc ? ['layerHevc'] : []), ...(fixture.attachment ? [fixture.attachment] : [])])).digest('hex').slice(0, 16)
 
 /** an element id keeps its length marker, a size drops it */
 const vint = (bytes, at, keepMarker) => {
@@ -544,7 +557,7 @@ const children = (bytes, start, end, id) => {
   return id === undefined ? found : found.filter(element => element.id === id)
 }
 
-const MATROSKA = { segment: 0x18538067, tracks: 0x1654ae6b, trackEntry: 0xae, codecId: 0x86, codecPrivate: 0x63a2, crc32: 0xbf }
+const MATROSKA = { segment: 0x18538067, tracks: 0x1654ae6b, trackEntry: 0xae, codecId: 0x86, codecPrivate: 0x63a2, crc32: 0xbf, cluster: 0x1f43b675, simpleBlock: 0xa3 }
 
 /**
  * FFmpeg 6.1.6 and 7.1.5 number 7.1 aac as channel configuration 7 and 9.0.2 numbers it 12 (measured 2026-11-06).
@@ -577,6 +590,30 @@ const renumberAac71 = async (path) => {
 const dropFrameRate = async (path) => {
   const bytes = await readFile(path)
   bytes.set([0xec, 0x86, 0, 0, 0, 0, 0, 0], bytes.indexOf(Buffer.from([0x23, 0xe3, 0x83, 0x84])))
+  await writeFile(path, bytes)
+}
+
+/**
+ * Moves the B-pictures that others need into temporal layer 1 and those others into layer 2. No picture of layer 1 needs
+ * them, so they get the type of pictures no other one needs.
+ */
+const layerHevc = async (path) => {
+  const bytes = await readFile(path)
+  const [segment] = children(bytes, 0, bytes.length, MATROSKA.segment)
+  const [tracks] = children(bytes, segment.data, segment.end, MATROSKA.tracks)
+  const [video] = children(bytes, tracks.data, tracks.end, MATROSKA.trackEntry)
+  const [config] = children(bytes, video.data, video.end, MATROSKA.codecPrivate)
+  // three layers, nested, with 4 bytes for the length of a NAL unit
+  bytes[config.data + 21] = 0b00_011_1_11
+  for (const cluster of children(bytes, segment.data, segment.end, MATROSKA.cluster)) {
+    for (const { data } of children(bytes, cluster.data, cluster.end, MATROSKA.simpleBlock)) {
+      // the track, the time and the flags take 4 bytes, and the length of the only NAL unit 4 more
+      const nal = data + 8
+      const needed = bytes[nal] === 1 << 1
+      const isB = bytes[data] === 0x81 && bytes[nal] <= 1 << 1 && bytes[nal + 2] >> 5 === 0b111
+      if (isB) bytes.set([0, needed ? 2 : 3], nal)
+    }
+  }
   await writeFile(path, bytes)
 }
 
@@ -627,6 +664,7 @@ const build = async (fixture) => {
   }
   if (fixture.renumberAac71) await renumberAac71(target)
   if (fixture.dropFrameRate) await dropFrameRate(target)
+  if (fixture.layerHevc) await layerHevc(target)
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }
 }
