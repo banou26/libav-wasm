@@ -221,8 +221,8 @@ public:
   AVFrame* video_frame = nullptr;
   /** Pictures before this are not handed out. */
   double seek_ms = 0;
-  /** Whether the picture there has come out, or the packets before it were dropped for it, which waits for it to come. */
-  enum { Aiming, Jumped, Reached } aim = Aiming;
+  /** Whether the picture there is still to come, for a decoder that follows the sound, and packets were dropped for it. */
+  enum { Reached, Aiming, Jumped } aim = Reached;
   /** The latest time among the video packets read since the last seek. */
   double newest_ms = -INFINITY;
   /** Milliseconds of work per millisecond of film, over the pictures that were late. */
@@ -1724,8 +1724,8 @@ public:
 
   /**
    * Aims at the picture that is on screen when the sound is at `from_ms`. When it would come more than LATE_MS late, the
-   * decoder goes on from a keyframe instead if that has the picture with the sound sooner: from the last one that the sound
-   * has passed, or from the next one, and the picture stands still until then.
+   * decoder goes on from the last keyframe the sound has passed. When that is too late as well, and the next keyframe comes
+   * before the decoder has caught up, it goes on from that one, and the picture stands still until then.
    *
    * The aim moves on only once its picture is out, or a computer that takes longer for a picture than it lasts shows none.
    */
@@ -1735,12 +1735,14 @@ public:
     while (newest_ms < from_ms && (ret = queue_packet()) >= 0);
     double behind = queue.empty() ? 0 : from_ms - packet_ms(queue.front().get());
     size_t dropped = 0;
-    for (size_t i = 1; aim != Jumped && behind * pace > LATE_MS; ++i) {
+    const bool look = aim != Jumped && behind * pace > LATE_MS;
+    for (size_t i = 1; look; ++i) {
       while (i >= queue.size() && (ret = queue_packet(4 * QUEUE_BYTES)) >= 0);
       // the packets after one that sets up the decoder anew need it
       if (i >= queue.size() || av_packet_get_side_data(queue[i - 1].get(), AV_PKT_DATA_NEW_EXTRADATA, nullptr)) break;
       const double ahead = packet_ms(queue[i].get()) - from_ms;
-      if (pace < 1 && ahead > behind * pace / (1 - pace)) break;
+      const double catching_up = pace < 1 ? behind * pace / (1 - pace) : INFINITY;
+      if (ahead > 0 && (behind * pace <= LATE_MS || ahead > catching_up)) break;
       if (!(queue[i]->flags & AV_PKT_FLAG_KEY)) continue;
       behind = -ahead;
       dropped = i;
@@ -1765,7 +1767,7 @@ public:
     audio_packets = {};
     blocked_packet.reset();
     demux_eof = false;
-    aim = Aiming;
+    aim = Reached;
     newest_ms = -INFINITY;
     next_frame_ms = 0;
     if (video_frame) av_frame_unref(video_frame);
@@ -1846,6 +1848,7 @@ public:
     };
     const bool following = from_ms > -INFINITY;
     const double started = emscripten_get_now();
+    bool spent = false;
     int ret = following ? catch_up(from_ms) : 0;
     for (int count = 0; count < max_frames && ret >= 0;) {
       // A frame held at the exclusive time limit is already out of the decoder.
@@ -1853,7 +1856,7 @@ public:
         ret = avcodec_receive_frame(video_decoder_avcc, video_frame);
         if (ret == AVERROR_EOF) break;
         if (ret == AVERROR(EAGAIN)) {
-          if (following && emscripten_get_now() - started > BUSY_MS) { ret = 0; break; }
+          if (spent) { ret = 0; break; }
           AVPacket* pkt = nullptr;
           ret = next_packet(true, pkt);
           if (ret == AVERROR_EXIT || ret == AVERROR(ENOBUFS)) break;
@@ -1868,7 +1871,9 @@ public:
           ret = avcodec_send_packet(video_decoder_avcc, pkt);
           av_packet_free(&pkt);
           if (ret < 0) throw runtime_error("Video packet: " + ffmpegErrStr(ret));
-          if (late && film > 0) pace += ((emscripten_get_now() - before) / film - pace) / 16;
+          const double after = emscripten_get_now();
+          if (late && film > 0) pace += ((after - before) / film - pace) / 16;
+          spent = following && after - started > BUSY_MS;
           continue;
         }
         if (ret < 0) throw runtime_error("Video frame: " + ffmpegErrStr(ret));

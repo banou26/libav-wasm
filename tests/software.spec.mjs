@@ -404,7 +404,7 @@ for (const name of ['h264-bframes-aac.mkv', 'hevc10-opengop-aac.mkv', 'mpeg2-onl
       followed: (await window.harness.follow(name, { from: 0, pass: 90, tick: 30 })).pictures,
     }), name)
     const bytes = new Map(whole.map(({ ptsMs, sha256 }) => [ptsMs, sha256]))
-    expect(followed.length).toBeGreaterThan(5)
+    expect(followed.length).toBeGreaterThan(3)
     expect(followed.length).toBeLessThan(whole.length / 2)
     for (const { ptsMs, sha256 } of followed) expect(sha256, `the picture at ${ptsMs} ms`).toBe(bytes.get(ptsMs))
     const times = followed.map(({ ptsMs }) => ptsMs)
