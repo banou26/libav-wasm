@@ -484,9 +484,9 @@ test('a decoder behind the sound leaves out the pictures no other one needs', as
 })
 
 test('a seek to the very time of a picture hands out that one, also when no other one needs it', async ({ page }) => {
-  // the time as a player may have worked it out, further by the smallest step there is
+  // the time as a player may have worked it out, further by the smallest step there is, and no sound that has passed it
   const { pictures: [picture] } = await page.evaluate(() =>
-    window.harness.follow('h264-bframes-aac.mkv', { seek: 0.125 + 2 ** -55, from: 125, first: true }))
+    window.harness.follow('h264-bframes-aac.mkv', { seek: 0.125 + 2 ** -55, from: -1e9, first: true }))
   expect(picture.ptsMs).toBe(125)
 })
 
