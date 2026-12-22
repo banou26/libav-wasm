@@ -453,3 +453,24 @@ test('the last picture comes even when the sound goes on after it, also after a 
   expect(sought).toEqual([19978])
   expect(plain).toEqual([])
 })
+
+test('a damaged film ends with its error for a decoder that follows the sound too', async ({ page }) => {
+  const [plain, following] = await page.evaluate(async () => {
+    const film = new Uint8Array(await (await fetch('/media?name=h264-aac.mp4')).arrayBuffer())
+    // half a gigabyte for the 21st picture, in the table of their sizes
+    const sizes = new TextDecoder('latin1').decode(film).indexOf('stsz') + 16
+    new DataView(film.buffer).setUint32(sizes + 20 * 4, 2 ** 29)
+    const read = async (offset, size) => film.slice(offset, offset + size).buffer
+    return Promise.all([{}, { fromMs: 60_000 }].map(async limits => {
+      const r = await window.harness.software('h264-aac.mp4', { read })
+      try {
+        await r.init()
+        for (let call = 0; call < 100; call++) if ((await r.readVideo(limits)).finished) return 'finished'
+        return 'goes on'
+      } catch (error) { return error.message }
+      finally { await r.destroy() }
+    }))
+  })
+  expect(plain).toMatch(/memory/i)
+  expect(following).toBe(plain)
+})

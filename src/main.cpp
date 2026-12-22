@@ -1857,6 +1857,7 @@ public:
     const double started = emscripten_get_now();
     bool spent = false;
     int ret = following ? catch_up(from_ms) : 0;
+    if (ret < 0 && ret != AVERROR_EXIT) throw runtime_error(ffmpegErrStr(ret));
     for (int count = 0; count < max_frames && ret >= 0;) {
       // A frame held at the exclusive time limit is already out of the decoder.
       if (!video_frame->data[0]) {
