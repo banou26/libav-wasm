@@ -1887,11 +1887,12 @@ public:
       if (pts_ms >= until_ms) break;
       next_frame_ms = pts_ms + duration_ms;
       if (pts_ms + 0.001 >= seek_ms) {
-        jumped = false;
         val info = video_format(f);
         info.set("ptsMs", pts_ms);
         info.set("durationMs", duration_ms);
         info.set("generation", generation);
+        info.set("afterGap", jumped);
+        jumped = false;
         // The callback copies the visible rows synchronously before unref or
         // the next allocation can invalidate a view into the growing wasm heap.
         bool full = emit(info, uintptr_t(f->data[0]), uintptr_t(f->data[1]), uintptr_t(f->data[2]),

@@ -42,6 +42,8 @@ export type DecodedVideoFrame = VideoFormat & {
   ptsMs: number
   durationMs: number
   generation: number
+  /** Whether pictures are missing before this one, since the decoder went on from a keyframe (fromMs). Only a seek gets them. */
+  afterGap: boolean
 }
 
 /**

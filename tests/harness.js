@@ -212,8 +212,8 @@ window.harness = {
       for (let call = 1; call < 5000; call++) {
         const limits = from === undefined ? { maxFrames: 9 } : { maxFrames: 3, fromMs: from + (call - 1) * pass }
         const { frames, finished } = await remuxer.readVideo(limits)
-        for (const { ptsMs, y, u, v } of frames) {
-          pictures.push({ call, ptsMs: Math.round(ptsMs), sha256: await hexSha256(await new Blob([y, u, v]).arrayBuffer()) })
+        for (const { ptsMs, afterGap, y, u, v } of frames) {
+          pictures.push({ call, ptsMs: Math.round(ptsMs), afterGap, sha256: await hexSha256(await new Blob([y, u, v]).arrayBuffer()) })
         }
         if (finished || (first && pictures.at(-1)?.ptsMs >= (from ?? 0))) break
       }

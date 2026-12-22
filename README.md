@@ -99,9 +99,10 @@ const afterSeek = await session.seek(90) // seconds in both modes
   every call. A decoder that is behind leaves out the pictures no other one needs. When the picture of
   that time would still come more than 300 ms late, it goes on from a keyframe if that is sooner, which can
   be one after `fromMs`: the picture stands still until then. It looks for one in up to 128 MiB of packets.
-  The pictures it decodes on its way to the sound come too, so draw the last one that is due. After a seek
-  past the last picture of the film that one comes. Such a call ends after about 40 ms of work, so on an
-  empty batch ask again.
+  The first picture after that has `afterGap: true`. A player that is paused before it has to seek to get
+  the ones in between. The pictures it decodes on its way to the sound come too, so draw the last one that is
+  due. After a seek past the last picture of the film that one comes. Such a call ends after about 40 ms of
+  work, so on an empty batch ask again.
 - `seek(seconds)` returns the first audio chunk and a new `generation`. Discard frames from older
   generations. The decoder prerolls from a keyframe and returns frames starting at the target.
   `setAudioStreamIndex(index)` takes effect on the next seek. A seek or `destroy()` rejects

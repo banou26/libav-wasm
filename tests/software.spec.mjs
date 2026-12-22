@@ -434,6 +434,9 @@ test('a decoder far behind the sound goes on from a keyframe, and a fast one dec
   expect(next.at(-1).ptsMs).toBe(10010)
   expect(next.at(-1).call).toBeLessThan(40)
   for (const pictures of through) expect(pictures.find(({ ptsMs }) => ptsMs >= 3000).ptsMs).toBeLessThan(3500)
+  // a picture says when others are missing before it
+  expect([passed, next, ...through].map(pictures => pictures.filter(({ afterGap }) => afterGap).map(({ ptsMs }) => ptsMs)))
+    .toEqual([[5000], [10010], [], []])
 })
 
 test('a decoder that catches up with the sound hands out the pictures on its way', async ({ page }) => {
