@@ -40,6 +40,19 @@ const centrePixel = async (png, row = []) => {
   return { r: data[0], g: data[1], b: data[2], ...size, pixels }
 }
 
+const COLOURS = { 100: 'red', '010': 'lime', '001': 'blue', 110: 'yellow' }
+
+/** the size of a picture, and the colours of its quarters clockwise from the top left */
+const describePicture = (picture, width, height) => {
+  const context = new OffscreenCanvas(width, height).getContext('2d')
+  context.drawImage(picture, 0, 0, width, height)
+  const quarters = [[1, 1], [3, 1], [3, 3], [1, 3]].map(([x, y]) => {
+    const { data } = context.getImageData(Math.floor(width * x / 4), Math.floor(height * y / 4), 1, 1)
+    return COLOURS[[...data.slice(0, 3)].map((value) => value > 127 ? 1 : 0).join('')] ?? `${data}`
+  })
+  return { width, height, quarters: quarters.join(' ') }
+}
+
 /** Top-level ISO BMFF fourcc types in order (at most `limit`). */
 const topBoxes = (buffer, limit = 8) => {
   if (!buffer?.byteLength) return []
@@ -377,6 +390,36 @@ window.harness = {
       })
       return { ...detail, supported: true, buffered }
     } finally { await remuxer.destroy() }
+  },
+
+  /** how a <video> shows the first picture of the remuxed film */
+  async shown(name) {
+    const { length, read } = await sourceFor(name)
+    const remuxer = await makeRemuxer(common(length, read))
+    const source = new MediaSource()
+    const video = document.body.appendChild(document.createElement('video'))
+    const next = (target, event) => new Promise((resolve) => target.addEventListener(event, resolve, { once: true }))
+    try {
+      const init = await remuxer.init()
+      const chunk = await remuxer.read()
+      const opened = next(source, 'sourceopen'), painted = new Promise((resolve) => video.requestVideoFrameCallback(resolve))
+      video.src = URL.createObjectURL(source)
+      await opened
+      const { videoMimeType, audioMimeType } = init.info.output
+      const buffer = source.addSourceBuffer(`video/mp4; codecs="${videoMimeType},${audioMimeType}"`)
+      buffer.timestampOffset = init.timestampOffset
+      for (const data of [init.data, chunk.data]) {
+        const appended = next(buffer, 'updateend')
+        buffer.appendBuffer(data)
+        await appended
+      }
+      await painted
+      return describePicture(video, video.videoWidth, video.videoHeight)
+    } finally {
+      URL.revokeObjectURL(video.src)
+      video.remove()
+      await remuxer.destroy()
+    }
   },
 
   async thumbnails(name, times, { workerUrl, viaRemuxer = false, row } = {}) {

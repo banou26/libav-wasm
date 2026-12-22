@@ -59,6 +59,9 @@ const pqBands = [
   '-g', String(GOP), '-pix_fmt', 'yuv420p10le',
 ]
 
+/** Quarters of red, lime, blue and yellow, clockwise from the top left, which say how a picture is turned. */
+const quarters = "geq=r='255*lt(X,W/2)':g='255*mod(gte(X,W/2)+gte(Y,H/2),2)':b='255*gte(X,W/2)*gte(Y,H/2)'"
+
 /**
  * Each entry names the bug it exists to catch. `strict` is for encoders ffmpeg marks experimental.
  */
@@ -319,6 +322,20 @@ export const FIXTURES = [
     seconds: 20,
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-crf', '40', '-b:v', '0', '-pix_fmt', 'yuv420p', '-c:a', 'libopus'],
+  },
+  {
+    name: 'container-shape.webm',
+    why: 'only the container can say that the pixels of vp9 are not square, and the mp4 did not take it over',
+    seconds: 2,
+    inputs: inputs('200x160'),
+    args: ['-vf', quarters, '-aspect', '12:5', '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-crf', '20', '-b:v', '0', '-pix_fmt', 'yuv420p', '-c:a', 'libopus'],
+  },
+  {
+    name: 'stream-shape.mkv',
+    why: 'Matroska without a display size reads as square pixels, which must not hide the shape the stream has',
+    seconds: 2,
+    inputs: inputs('200x160'),
+    args: ['-vf', quarters, '-c:v', 'libx264', '-preset', 'ultrafast', '-bsf:v', 'h264_metadata=sample_aspect_ratio=48/25', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
     name: 'av1-opus.webm',

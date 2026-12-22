@@ -67,6 +67,7 @@ To choose a mode before opening the muxer, call `makeThumbnailer(options)`, insp
 Otherwise check the codec string with `MediaSource.isTypeSupported`. Both initializers report
 `videoInfo` with the FFmpeg codec name, dimensions, bit depth, chroma, colour, fps,
 sample aspect ratio and duration in seconds. For example, Hi10P reports `h264` and 10 bits.
+The mp4 output carries the sample aspect ratio, so a `<video>` applies it by itself.
 
 ```ts
 const session = await makeRemuxer({ ...options, video: 'software' })

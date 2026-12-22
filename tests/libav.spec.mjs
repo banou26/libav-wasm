@@ -107,6 +107,15 @@ test.describe('remuxing', () => {
     expect(Math.max(...lengths), 'every fragment is as short as those at the start').toBeGreaterThan(2.5)
   })
 
+  // both store a 2.4:1 film in 200x160 pixels
+  for (const [name, where] of [['container-shape.webm', 'the container'], ['stream-shape.mkv', 'the stream']]) {
+    test(`a film keeps its shape when only ${where} says that its pixels are not square`, async ({ page }) => {
+      await open(page)
+      expect(await page.evaluate((n) => window.harness.shown(n), name))
+        .toEqual({ width: 384, height: 160, quarters: 'red lime blue yellow' })
+    })
+  }
+
   test('MediaSource accepts the output', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.playable('h264-aac.mkv'))
