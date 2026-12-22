@@ -416,8 +416,8 @@ for (const name of ['h264-bframes-aac.mkv', 'hevc10-opengop-aac.mkv', 'mpeg2-onl
 test('a picture that only another temporal layer needs is not left out', async ({ page }) => {
   // the one before it is such a picture, and the sound has passed it
   const [whole, followed] = await page.evaluate(() => Promise.all([{}, { from: 2125, first: true }].map(async options =>
-    (await window.harness.follow('hevc-layers.mkv', options)).pictures.find(({ ptsMs }) => ptsMs === 2125).sha256)))
-  expect(followed).toBe(whole)
+    (await window.harness.follow('hevc-layers.mkv', options)).pictures.map(({ ptsMs, sha256 }) => ({ ptsMs, sha256 })))))
+  expect(followed[0]).toEqual(whole.find(({ ptsMs }) => ptsMs === 2125))
 })
 
 test('a decoder far behind the sound goes on from a keyframe, and a fast one decodes through', async ({ page }) => {
