@@ -3,6 +3,7 @@
 #include <emscripten/bind.h>
 #include <vector>
 #include <string>
+#include <cmath>
 #include <cstring>
 #include <algorithm>
 #include <set>
@@ -1745,6 +1746,16 @@ public:
     return guess.num == guess.den && own.num > 0 && own.den > 0 ? own : guess;
   }
 
+  // From the two terms of the display matrix that mirroring left to right leaves alone: av_display_rotation_get reads
+  // half a turn from a picture that is only mirrored.
+  int rotation() {
+    auto* par = input_format_context->streams[video_stream_index]->codecpar;
+    auto* side = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    if (!side || side->size < 9 * sizeof(int32_t)) return 0;
+    auto* matrix = reinterpret_cast<const int32_t*>(side->data);
+    return (lround(atan2(matrix[1], matrix[4]) / M_PI_2) & 3) * 90;
+  }
+
   val video_info() {
     auto* stream = input_format_context->streams[video_stream_index];
     auto rate = av_guess_frame_rate(input_format_context, stream, nullptr);
@@ -1755,6 +1766,7 @@ public:
     info.set("fps", fps);
     info.set("sarNum", sar.num > 0 ? sar.num : 1);
     info.set("sarDen", sar.num > 0 ? sar.den : 1);
+    info.set("rotation", rotation());
     info.set("duration", input_format_context->duration == AV_NOPTS_VALUE
       ? 0.0 : double(input_format_context->duration) / AV_TIME_BASE);
     return info;

@@ -116,6 +116,16 @@ test.describe('remuxing', () => {
     })
   }
 
+  test('a film stored on its side plays upright, and says how far to turn it', async ({ page }) => {
+    await open(page)
+    expect(await page.evaluate(() => window.harness.shown('phone.mp4')))
+      .toEqual({ width: 180, height: 320, quarters: 'lime blue yellow red' })
+    const turns = await page.evaluate(() => Promise.all(
+      ['phone.mp4', 'mirrored.mp4', 'h264-aac.mkv'].map(async (name) => (await window.harness.probe(name)).videoInfo.rotation),
+    ))
+    expect(turns).toEqual([270, 0, 0])
+  })
+
   test('MediaSource accepts the output', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.playable('h264-aac.mkv'))

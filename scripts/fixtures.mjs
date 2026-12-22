@@ -338,6 +338,20 @@ export const FIXTURES = [
     args: ['-vf', quarters, '-c:v', 'libx264', '-preset', 'ultrafast', '-bsf:v', 'h264_metadata=sample_aspect_ratio=48/25', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'phone.mp4',
+    why: 'a phone stores an upright film on its side, and beside it how far to turn it: here 90 degrees counterclockwise',
+    seconds: 2,
+    inputs: ['-noautorotate', '-display_rotation', '90', ...inputs('320x180')],
+    args: ['-vf', quarters, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
+    name: 'mirrored.mp4',
+    why: 'FFmpeg reads half a turn from a display matrix that only mirrors, which would stand the picture on its head',
+    seconds: 2,
+    inputs: ['-noautorotate', '-display_hflip', ...inputs('240x180')],
+    args: ['-vf', quarters, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
     name: 'av1-opus.webm',
     why: 'av1 keeps profile, level, tier and bit depth in its configuration record',
     seconds: 20,

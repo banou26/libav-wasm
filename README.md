@@ -66,8 +66,10 @@ To choose a mode before opening the muxer, call `makeThumbnailer(options)`, insp
 `init()` result and destroy it. An empty `videoMimeType` means no passthrough mapping.
 Otherwise check the codec string with `MediaSource.isTypeSupported`. Both initializers report
 `videoInfo` with the FFmpeg codec name, dimensions, bit depth, chroma, colour, fps,
-sample aspect ratio and duration in seconds. For example, Hi10P reports `h264` and 10 bits.
-The mp4 output carries the sample aspect ratio, so a `<video>` applies it by itself.
+sample aspect ratio, rotation and duration in seconds. For example, Hi10P reports `h264` and 10 bits.
+`rotation` is how far the picture has to be turned clockwise to stand upright: 0, 90, 180 or 270 degrees.
+The mp4 output carries the turn and the sample aspect ratio, so a `<video>` applies both by itself. The
+pictures of `readVideo()` come as they are stored.
 
 ```ts
 const session = await makeRemuxer({ ...options, video: 'software' })

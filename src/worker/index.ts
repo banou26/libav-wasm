@@ -25,6 +25,8 @@ export type VideoInfo = VideoFormat & {
   fps: number
   sarNum: number
   sarDen: number
+  /** Degrees clockwise the picture has to be turned to stand upright. Mirroring is left out. The mp4 output keeps both. */
+  rotation: 0 | 90 | 180 | 270
   duration: number
 }
 
