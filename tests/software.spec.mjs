@@ -439,6 +439,13 @@ test('a decoder far behind the sound goes on from a keyframe, and a fast one dec
   }
 })
 
+test('a decoder seems no slower for sound that is refused while the queue of the pictures is full', async ({ page }) => {
+  const { pictures: [picture] } = await page.evaluate(() =>
+    window.harness.follow('h264-many.mkv', { from: 2000, tick: 1.2, first: true, refused: 60 }))
+  // it takes 0.6 ms for one of the film, so it is with the sound long before the next keyframe, at 10 s
+  expect(picture.ptsMs).toBe(2000)
+})
+
 test('a decoder behind the sound leaves out the pictures no other one needs', async ({ page }) => {
   const took = await page.evaluate(async () => {
     // both decode from the only keyframe, at 0, and hand out the picture at 4.5 s

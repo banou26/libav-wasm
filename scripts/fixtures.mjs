@@ -134,6 +134,13 @@ export const FIXTURES = [
     args: ['-vf', 'noise=alls=30:allf=t', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30', '-g', '240', '-bf', '7', '-b_strategy', '0', '-sc_threshold', '0', '-x264-params', 'b-pyramid=none', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'h264-many.mkv',
+    why: 'more pictures than fit beside a reader of the sound, whose reads are then refused, with keyframes 10 s apart',
+    seconds: 40,
+    inputs: inputs('64x48', 500),
+    args: ['-c:v', 'libx264', '-preset', 'ultrafast', '-g', '5000', '-keyint_min', '5000', '-sc_threshold', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
     name: 'no-frame-rate.webm',
     why: 'as browsers record: pictures at uneven times and no frame rate, which FFmpeg reads as a millisecond for each',
     seconds: 20,

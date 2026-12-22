@@ -1696,16 +1696,16 @@ public:
         int ret = av_read_frame(input_format_context, pkt.get());
         if (ret == AVERROR_EOF) demux_eof = true;
         if (ret < 0) return ret;
+        if (const double time = pkt->stream_index == video_stream_index ? packet_ms(pkt.get()) : INFINITY; time < INFINITY) {
+          // The packets of a film without a frame rate, as browsers record, all say that they last a millisecond.
+          if (newest_ms > -INFINITY) step += (max(0.0, time - newest_ms) - step) / 64;
+          newest_ms = max(newest_ms, time);
+        }
       }
       int index = pkt->stream_index;
       bool is_video = index == video_stream_index;
       if (!is_video && index != audio_index &&
           input_format_context->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) continue;
-      if (const double time = is_video ? packet_ms(pkt.get()) : INFINITY; time < INFINITY) {
-        // The packets of a film without a frame rate, as browsers record, all say that they last a millisecond.
-        if (newest_ms > -INFINITY) step += (max(0.0, time - newest_ms) - step) / 64;
-        newest_ms = max(newest_ms, time);
-      }
       if (is_video ? video_packets.push(pkt, video_limit) : audio_packets.push(pkt, QUEUE_BYTES)) return 0;
       blocked_packet = std::move(pkt);
       return AVERROR(ENOBUFS);

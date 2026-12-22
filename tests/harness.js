@@ -194,9 +194,9 @@ window.harness = {
   /**
    * The pictures handed to a reader whose sound is at `from` ms and `pass` ms further with every call, up to the end of the
    * film or only the first one. On a worker with a `tick` every look at the clock is that many ms later, so its decoder
-   * seems equally slow in every run.
+   * seems equally slow in every run. Before that, the sound is read until it was `refused` that often.
    */
-  async follow(name, { from, pass = 0, tick, seek, first = false }) {
+  async follow(name, { from, pass = 0, tick, seek, first = false, refused = 0 }) {
     const entry = new URL(DEFAULT_WORKER, location)
     const slow = tick && URL.createObjectURL(new Blob(
       [`let now = 0; performance.now = () => now += ${tick}; await import('${entry}')`], { type: 'text/javascript' },
@@ -206,6 +206,7 @@ window.harness = {
     try {
       await remuxer.init()
       if (seek !== undefined) await remuxer.seek(seek)
+      for (let read = 0; read < 1000 && refused; read++) if ((await remuxer.read()).backpressure) refused--
       const pictures = []
       const start = performance.now()
       for (let call = 1; call < 5000; call++) {
