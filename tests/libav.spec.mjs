@@ -2,12 +2,13 @@
 // suite needs no committed media and no one else's content; see scripts/fixtures.mjs.
 
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { expect, test } from '@playwright/test'
 
-import { ensureFixtures, FIXTURE_DIR, localFixtures, secondFromRed } from '../scripts/fixtures.mjs'
+import { ATTACHMENT, ensureFixtures, FIXTURE_DIR, localFixtures, secondFromRed } from '../scripts/fixtures.mjs'
 
 const LARGE = process.env.LIBAV_LARGE_FIXTURE === '1'
 
@@ -366,6 +367,37 @@ test.describe('remuxing', () => {
   })
 })
 
+// Both have their index at the end, and FFmpeg goes back to the start once it has read that.
+for (const name of ['h264-aac.mkv', 'h264-aac.mp4']) {
+  test(`the start of a file is fetched once (${name})`, async ({ page }) => {
+    await open(page)
+    const offsets = await page.evaluate((name) => window.harness.openReads(name, 65_536), name)
+    expect(offsets.filter((offset) => offset < 65_536), `read at ${offsets}`).toEqual([0])
+  })
+}
+
+test('an attachment comes back byte for byte', async ({ page }) => {
+  await open(page)
+  expect(await page.evaluate(() => window.harness.attachments('h264-aac-font.mkv'))).toEqual([
+    { filename: 'font.ttf', mimetype: 'font/ttf', sha256: createHash('sha256').update(ATTACHMENT).digest('hex') },
+  ])
+})
+
+/**
+ * Chrome keeps every function on the stack an error was made on until something reads its `stack`. The error a
+ * session cancels its reads with is one osra keeps, so it must not be made on the player's stack.
+ */
+for (const how of ['close', 'seek']) {
+  test(`a player is freed after a ${how} cancelled its read`, async ({ page }) => {
+    await open(page)
+    expect(await page.evaluate((how) => window.harness.closeDuringRead('h264-aac.mkv', how), how)).toBe('Cancelled')
+    await expect.poll(async () => {
+      await page.requestGC()
+      return page.evaluate(() => window.closedPlayer.deref() === undefined)
+    }).toBe(true)
+  })
+}
+
 test.describe('chapters', () => {
   // FFmpeg reads every edition as one list and keeps each chapter that starts after the last one
   // kept, so the second edition's Epilogue reached the player after the first edition's Credits End
@@ -606,6 +638,20 @@ test.describe('seeking', () => {
       expect(cues, `seek(${step.target}) re-read the cues at ${cues} of ${length}`).toEqual([])
     }
   })
+
+  /**
+   * Nor may it probe the streams again, which reads on from the old position before going to the new one: up to 5 MB
+   * while a track lacks something lavf wants (here a name for font/ttf), and in mpegts on to the end of the file.
+   */
+  for (const [name, bufferSize] of [['h264-aac.ts', 16_384], ['h264-aac-font.mkv', 1_024]]) {
+    test(`a seek reads only where it lands (${name})`, async ({ page }) => {
+      await open(page)
+      const { steps: [, back], length } = await page.evaluate(([name, bufferSize]) =>
+        window.harness.seek(name, [20, 8], { bufferSize }), [name, bufferSize])
+      expect(back.offsets.length).toBeGreaterThan(0)
+      expect(Math.max(...back.offsets) - Math.min(...back.offsets), `read at ${back.offsets}`).toBeLessThan(length * 0.1)
+    })
+  }
 
   // mov timescales are not 1/1000, which is the only reason an unrescaled millisecond value ever worked
   test('seeking is correct in a container whose time base is not 1/1000', async ({ page }) => {

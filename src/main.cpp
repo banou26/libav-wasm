@@ -2,10 +2,8 @@
 #include <emscripten/val.h>
 #include <emscripten/bind.h>
 #include <vector>
-#include <sstream>
 #include <string>
 #include <cstring>
-#include <numeric>
 #include <algorithm>
 #include <set>
 #include <map>
@@ -154,7 +152,6 @@ typedef struct InitResult {
   std::vector<SubtitleFragment> subtitles;
   std::vector<AudioStream> audio_streams;
   IOInfo info;
-  std::vector<uint8_t> attachments_data;
   std::vector<Index> indexes;
   std::vector<Chapter> chapters;
   std::vector<uint8_t> video_extradata;
@@ -291,7 +288,6 @@ public:
   uint32_t total_clamped_audio_dts = 0;
   uint32_t total_clamped_video_dts = 0;
 
-  int64_t currentOffset = 0;
   int64_t input_length = 0;
 
   int buffer_size;
@@ -300,21 +296,11 @@ public:
   // input stream index -> output stream index; -1 excludes the stream from the mp4 output (subtitles, attachments, non-selected audio) and drops its packets
   int* streams_list = nullptr;
 
-  double prev_duration = 0;
-  double prev_pts = 0;
-  int64_t prev_pos = 0;
-  // prev_* only describe a real fragment once a second keyframe has gone by; until then they are the zero
-  // reset_fragment left behind, which is indistinguishable from the start of the file
-  int keyframes_since_reset = 0;
   // AV_TIME_BASE units. mpegts timestamps start wherever the broadcast's clock happened to be, commonly a
   // second or so in and legitimately anywhere at all, so every timestamp leaving this class is reported
   // relative to the video stream's own start. Matroska and mp4 already start at zero, where this is 0 and
   // changes nothing.
   int64_t start_time_offset = 0;
-  // Worked out once, on the first open, and kept. A seek tears the input down and reopens it, and lavf is
-  // free to report a different start_time having probed from a different position: re-deriving it there
-  // shifts every timestamp the caller has already been given, and can report them as negative.
-  bool start_time_offset_known = false;
   double duration = 0;
   double pts = 0;
   int64_t pos = 0;
@@ -339,14 +325,7 @@ public:
    */
   static constexpr double FRAGMENT_SECONDS = 1.0;
 
-  /*
-   * The fragment being written, tracked separately from the keyframe bookkeeping above.
-   *
-   * frag_custom hands the decision of where a fragment ends to this class, so a fragment is no longer
-   * a GOP and prev_pts/prev_duration can no longer describe one: within a single GOP they would
-   * report the same pts for every fragment in it, which reads to the caller as a stream that never
-   * advances.
-   */
+  /* The fragment being written. frag_custom leaves it to this class to decide where one ends. */
   bool frag_open = false;
   double frag_pts = 0;
   int64_t frag_pos = 0;
@@ -408,23 +387,8 @@ public:
   std::string video_mime_type;
   std::string audio_mime_type;
 
-  bool initializing = false;
-  bool first_initialization_done = false;
   // whether av_write_trailer has already run against the CURRENT output context
   bool output_finalized = false;
-  /**
-   * The probe reads the first open made, replayed to every reopen so a seek costs no JS reads.
-   *
-   * Keyed by offset, not by call order. A reopen does not always ask for the same sequence: the
-   * bitstream filter probe reads until it finds a frame, so one extra or one fewer read shifts a
-   * positional replay onto another range's bytes with nothing anywhere to detect it. An offset that
-   * was never cached falls through to a real read instead of being answered wrongly.
-   */
-  struct CachedRead {
-    int64_t offset;
-    std::string bytes;
-  };
-  std::vector<CachedRead> init_vector;
   std::vector<uint8_t> write_vector;
   std::vector<Attachment> attachments;
   std::vector<SubtitleFragment> subtitles;
@@ -493,9 +457,6 @@ public:
       const int count = codecs["length"].as<int>();
       for (int i = 0; i < count; i++) browser_audio_codecs.insert(codecs[i].as<std::string>());
     }
-    needs_audio_transcoding = false;
-    next_audio_pts = 0;
-    audio_pts_initialized = false;
   }
 
   ~Remuxer() {
@@ -505,19 +466,6 @@ public:
   // Takes effect on the next seek, which rebuilds the stream mapping.
   void set_audio_stream_index(int index) {
     selected_audio_index = index;
-  }
-
-  // std::to_string is decimal, which matched only while the value stayed below 10. Main profile's
-  // compatibility flags reverse to 6, so every ordinary hevc file hid this; a RExt stream reverses to 0x10
-  // and was named hev1.4.16 instead of hev1.4.10, which no browser matches against its own decoder list.
-  auto decimalToHex(int d, int padding) {
-    char buffer[16];
-    snprintf(buffer, sizeof(buffer), "%x", d);
-    std::string hex = buffer;
-    while ((int)hex.length() < padding) {
-      hex = "0" + hex;
-    }
-    return hex;
   }
 
   /**
@@ -712,11 +660,12 @@ public:
         ? "L"
         : "H";
 
+    // the compatibility flags are hex: a RExt stream is hev1.4.10, and no browser knows hev1.4.16
     sprintf(
-      mime_type, "hev1.%s%d.%s.%s%d.%02x",
+      mime_type, "hev1.%s%d.%x.%s%d.%02x",
       general_profile_space_str,
       general_profile_idc,
-      decimalToHex(general_profile_compatibility_reversed, 0).c_str(),
+      general_profile_compatibility_reversed,
       general_tier_flag_str,
       general_level_idc,
       general_constraint_indicator_flags
@@ -1000,10 +949,6 @@ public:
   }
 
   int encode_audio(AVFrame *input_frame, AVStream *out_stream) {
-    if (!needs_audio_transcoding || !audio_fifo) {
-        return send_audio_frame_to_encoder(input_frame, out_stream);
-    }
-
     // A decoder may hand back a channel count with no layout attached, and raw pcm routinely does.
     // swr_init resolves that to the default layout for the count, after which the resampler's own
     // configuration no longer matches the frames being fed to it and every convert fails with "Input
@@ -1140,7 +1085,7 @@ public:
     return first_usable >= 0 ? first_usable : first_audio;
   }
 
-  void init_input(bool skip = false) {
+  void init_input() {
     uint8_t* input_avio_buffer = (uint8_t*)av_malloc(buffer_size);
     // args after the buffer size: 0 = not writing, this = opaque, avio_read = custom read, nullptr = no write, avio_seek = custom seek
     input_avio_context = avio_alloc_context(
@@ -1155,22 +1100,11 @@ public:
     input_format_context = avformat_alloc_context();
     input_format_context->pb = input_avio_context;
 
-    // this branch carries an AVDictionary of analyzeduration/probesize tuning for codec detection during seek, both av_dict_set calls disabled for now; do not collapse it into the else
-    if (skip) {
-      AVDictionary* opts = nullptr;
-      int ret = avformat_open_input(&input_format_context, NULL, nullptr, &opts);
-      if (ret < 0) {
-        throw std::runtime_error(
-          "Could not open input: " + ffmpegErrStr(ret)
-        );
-      }
-    } else {
-      int ret = avformat_open_input(&input_format_context, NULL, nullptr, nullptr);
-      if (ret < 0) {
-        throw std::runtime_error(
-          "Could not open input: " + ffmpegErrStr(ret)
-        );
-      }
+    int ret = avformat_open_input(&input_format_context, NULL, nullptr, nullptr);
+    if (ret < 0) {
+      throw std::runtime_error(
+        "Could not open input: " + ffmpegErrStr(ret)
+      );
     }
   }
 
@@ -1285,12 +1219,11 @@ public:
     }
     if (video_stream_index < 0) video_stream_index = fallback;
 
-    if (!start_time_offset_known && video_stream_index >= 0) {
+    if (video_stream_index >= 0) {
       AVStream* chosen = input_format_context->streams[video_stream_index];
       start_time_offset = chosen->start_time != AV_NOPTS_VALUE && chosen->start_time > 0
         ? av_rescale_q(chosen->start_time, chosen->time_base, AV_TIME_BASE_Q)
         : 0;
-      start_time_offset_known = true;
     }
   }
 
@@ -1319,11 +1252,11 @@ public:
    *
    * `skip` is the seek path, which rebuilds the muxer from scratch and so must produce the exact same map,
    * but has no use for attachments, subtitles or chapters: those were handed over once at init and do not
-   * change. It is the only difference. The two used to be separate loops, which is how the seek path came
-   * to leave audio_mime_type unset for aac while the init path filled it in.
+   * change. Neither do the streams, and probing them again reads the file at the old position, up to 5 MB of it
+   * for as long as any track lacks a parameter, and in mpegts the end of the file too.
    */
   void init_streams(bool skip = false) {
-    if (!skip || !software) find_video_stream();
+    if (!skip) find_video_stream();
     av_freep(&streams_list);
 
     streams_list = (int*)av_calloc(number_of_streams, sizeof(*streams_list));
@@ -1351,8 +1284,7 @@ public:
         }
 
         attachment.size = in_codecpar->extradata_size;
-        attachment.ptr = (size_t)malloc(attachment.size);
-        std::memcpy((void*)attachment.ptr, in_codecpar->extradata, attachment.size);
+        attachment.ptr = (size_t)in_codecpar->extradata;
 
         attachments.push_back(attachment);
         continue;
@@ -1451,7 +1383,7 @@ public:
    * packet purely to learn the configuration, and the input is rewound before anything is muxed. lavf will
    * not insert this itself: its automatic filtering runs per packet, which is already too late.
    */
-  void prepare_audio_bitstream_filter() {
+  void prepare_audio_bitstream_filter(bool skip) {
     destroy_audio_bsf();
     if (audio_index < 0 || needs_audio_transcoding || streams_list[audio_index] < 0) return;
 
@@ -1470,6 +1402,8 @@ public:
       destroy_audio_bsf();
       return;
     }
+    // the configuration is for the header, and a seek discards its header
+    if (skip) return;
 
     // One audio packet is all the filter needs to work the configuration out. It publishes it as
     // NEW_EXTRADATA side data on the packet it hands back rather than on its own par_out, so that is what
@@ -1570,11 +1504,11 @@ public:
     }
   }
 
-  void prepare_output() {
+  void prepare_output(bool skip = false) {
     if (software && audio_index < 0) return;
     if (prepare_decoder() < 0 || prepare_audio_encoder() < 0)
       throw runtime_error("Could not prepare audio transcoder");
-    prepare_audio_bitstream_filter();
+    prepare_audio_bitstream_filter(skip);
     write_header();
   }
 
@@ -1626,10 +1560,6 @@ public:
   }
 
   void reset_fragment() {
-    prev_duration = 0;
-    prev_pts = 0;
-    prev_pos = 0;
-    keyframes_since_reset = 0;
     duration = 0;
     pts = 0;
     pos = 0;
@@ -1646,16 +1576,6 @@ public:
     closed_pos = 0;
     closed_seconds = 0;
     cut_on_length_until = -1;
-  }
-
-  void clear_attachments() {
-    for (auto& attachment : attachments) {
-      if (attachment.ptr) {
-        free((void*)attachment.ptr);
-        attachment.ptr = 0;
-      }
-    }
-    attachments.clear();
   }
 
   // Leaves the keyframe at or before `timestamp` in `packet`, with pos/pts/duration updated to match.
@@ -2075,18 +1995,15 @@ public:
 
     reset_fragment();
     write_vector.clear();
-    clear_attachments();
+    attachments.clear();
     subtitles.clear();
     video_mime_type.clear();
     audio_mime_type.clear();
 
-    initializing = true;
     init_input();
     init_output();
     init_streams();
     prepare_output();
-    initializing = false;
-    first_initialization_done = true;
 
     IOInfo infoObj;
     infoObj.input.formatName  = input_format_context->iformat->name ? input_format_context->iformat->name : "";
@@ -2528,24 +2445,10 @@ public:
       const AVRational out_time_base = video_item.out_time_base;
       bool is_keyframe = vpkt->flags & AV_PKT_FLAG_KEY;
 
-      duration += packet_seconds;
-
       clamp_monotonic_dts(vpkt, last_video_dts, read_clamped_video_dts, total_clamped_video_dts, "video");
 
       if (vpkt->pts == AV_NOPTS_VALUE && vpkt->dts != AV_NOPTS_VALUE) {
         vpkt->pts = vpkt->dts;
-      }
-
-      if (is_keyframe) {
-        keyframes_since_reset++;
-        prev_duration = duration;
-        prev_pts = pts;
-        prev_pos = pos;
-
-        duration = 0;
-
-        pts = vpkt->pts * av_q2d(out_time_base);
-        pos = vpkt->pos;
       }
 
       /*
@@ -2616,20 +2519,8 @@ public:
       )
     );
 
-    // prev_* describe the fragment before the newest keyframe, which is what a caller wants while the
-    // newest one is still being written. Before a second keyframe has gone by they were never assigned, so
-    // the newest one is all there is: mpegts flushes its first fragment before a second keyframe arrives
-    // where matroska does not, and reporting the reset zero put every seek in a .ts at the start of file.
     result.data = js_write_vector;
     result.subtitles = subtitles;
-    /*
-     * The fragment this call actually produced.
-     *
-     * The keyframe based prev_* pair it replaces described the GOP before the newest keyframe, which
-     * was the completed fragment only while a fragment WAS a GOP. Cutting on length breaks that:
-     * every fragment inside one GOP would report that GOP's pts, and libav-wasm's own suite catches
-     * it as "pts must advance, or the player stalls on a repeated segment".
-     */
     // the fragment this call closed, or at EOF the one the trailer flushed
     result.offset = frag_closed ? closed_pos : frag_pos;
     result.pts = frag_closed ? closed_pts : frag_pts;
@@ -2704,16 +2595,13 @@ public:
 
     reset_fragment();
     write_vector.clear();
-    clear_attachments();
     subtitles.clear();
 
     needs_audio_transcoding = false;
 
-    initializing = true;
     init_output();
     init_streams(true);
-    prepare_output();
-    initializing = false;
+    prepare_output(true);
     write_vector.clear();
     // With delay_moov, write_header() emitted nothing yet; drop its delayed ftyp+moov marker chunks
     // so seek() emits media segments only, matching every other codec.
@@ -2796,7 +2684,6 @@ public:
 
   void destroy() {
     av_packet_free(&packet);
-    clear_attachments();
     av_frame_free(&video_frame);
     destroy_streams();
     destroy_text_subtitle_decoders();
@@ -2818,62 +2705,20 @@ private:
   static int avio_read(void* opaque, uint8_t* buf, int buf_size) {
     Remuxer* self = reinterpret_cast<Remuxer*>(opaque);
 
-    int64_t const pos = self->input_format_context->pb->pos;
+    val result = self->read_data_function((double)self->input_format_context->pb->pos, buf_size).await();
+    if (result["rejected"].as<bool>()) return AVERROR_EXIT;
 
-    if (self->initializing && self->first_initialization_done) {
-      for (auto const& entry : self->init_vector) {
-        if (entry.offset != pos) continue;
-        // Serve at most what was cached. A tail read is short by definition, and both mp4 (moov at the
-        // end) and matroska (Cues at the end) take one during init, so copying buf_size out of a short
-        // entry read past the string and fed ffmpeg that as file content on every seek.
-        int const size = std::min<int>(entry.bytes.size(), buf_size);
-        memcpy(buf, entry.bytes.data(), size);
-        return size;
-      }
-      // Not a range the first open asked for: fall through and read it for real.
-    }
-
-    std::string buffer;
-    emscripten::val result = self->read_data_function(to_string(pos), buf_size).await();
-
-    bool is_rejected = result["rejected"].as<bool>();
-    if (is_rejected) {
-      return AVERROR_EXIT;
-    }
-
-    buffer = result["resolved"].as<std::string>();
-    int buffer_size = buffer.size();
-    if (buffer_size == 0) {
-      return AVERROR_EOF;
-    }
-
-    if (self->initializing && !self->first_initialization_done) {
-      self->init_vector.push_back({ pos, buffer });
-    }
-
-    memcpy(buf, (uint8_t*)buffer.c_str(), buffer_size);
-
-    return buffer_size;
+    // Set through a view: as<std::string>() has embind copy the bytes one by one in JavaScript.
+    val bytes = result["resolved"];
+    int const size = bytes["length"].as<int>();
+    if (size == 0) return AVERROR_EOF;
+    val(typed_memory_view(buf_size, buf)).call<void>("set", bytes);
+    return size;
   }
 
+  // avio keeps the position itself and asks only for the length
   static int64_t avio_seek(void* opaque, int64_t offset, int whence) {
-    Remuxer* self = reinterpret_cast<Remuxer*>(opaque);
-
-    switch (whence) {
-      case AVSEEK_SIZE:
-        return self->input_length;
-      case SEEK_SET:
-        self->currentOffset = offset;
-        return self->currentOffset;
-      case SEEK_CUR:
-        self->currentOffset = self->currentOffset + offset;
-        return self->currentOffset;
-      case SEEK_END:
-        self->currentOffset = self->input_length - offset;
-        return self->currentOffset;
-      default:
-        return -1;
-    }
+    return whence == AVSEEK_SIZE ? reinterpret_cast<Remuxer*>(opaque)->input_length : offset;
   }
 
   /*
@@ -2911,7 +2756,6 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
   emscripten::register_vector<Index>("VectorIndex");
   emscripten::register_vector<Chapter>("VectorChapter");
   emscripten::register_vector<uint8_t>("VectorUInt8");
-  emscripten::register_vector<emscripten::val>("VectorVal");
 
   emscripten::value_object<Attachment>("Attachment")
     .field("filename", &Attachment::filename)

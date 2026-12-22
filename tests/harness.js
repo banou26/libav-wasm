@@ -263,6 +263,58 @@ window.harness = {
     } finally { await remuxer.destroy() }
   },
 
+  /** where a file is read from to open it and play its first fragment */
+  async openReads(name, bufferSize) {
+    const { length, read } = await sourceFor(name)
+    const offsets = []
+    const traced = (offset, size) => { offsets.push(offset); return read(offset, size) }
+    const remuxer = await makeRemuxer({ ...common(length, traced), bufferSize })
+    try {
+      await remuxer.init()
+      await remuxer.read()
+      return offsets
+    } finally { await remuxer.destroy() }
+  },
+
+  async attachments(name) {
+    const { length, read } = await sourceFor(name)
+    const remuxer = await makeRemuxer(common(length, read))
+    try {
+      const { attachments } = await remuxer.init()
+      return Promise.all(attachments.map(async ({ filename, mimetype, data }) => ({ filename, mimetype, sha256: await hexSha256(data) })))
+    } finally { await remuxer.destroy() }
+  },
+
+  /**
+   * Opens a file in a player, cancels a waiting read by closing or seeking it, and drops the player. `closedPlayer`
+   * then says whether it was freed.
+   */
+  async closeDuringRead(name, how) {
+    const { length, read } = await sourceFor(name)
+    let stall = null
+    // out here, since osra keeps whatever the reader can reach
+    const source = (offset, size) => stall ? new Promise(() => stall()) : read(offset, size)
+    const play = async () => {
+      const player = { pictures: new Uint8Array(1e6) }
+      const remuxer = await makeRemuxer({ ...common(length, source), bufferSize: 32_768 })
+      await remuxer.init()
+      const stalled = new Promise((resolve) => { stall = resolve })
+      const reading = (async () => { while (!(await remuxer.read()).finished); })().then(() => null, (error) => error.message)
+      await stalled
+      if (how === 'seek') {
+        const seekPlayer = () => { void player.pictures; return remuxer.seek(0) }
+        const sought = seekPlayer()
+        stall = null
+        await sought
+      }
+      const closePlayer = () => { void player.pictures; return remuxer.destroy() }
+      await closePlayer()
+      window.closedPlayer = new WeakRef(player)
+      return reading
+    }
+    return play()
+  },
+
   async chapters(name) {
     const { length, read } = await sourceFor(name)
     const remuxer = await makeRemuxer(common(length, read))

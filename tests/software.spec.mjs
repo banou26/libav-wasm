@@ -273,10 +273,10 @@ test('Theora decodes and Vorbis transcodes even with no passthrough codecs', asy
   expect(result.boxes).toContain('moof')
 })
 
-test('the worker transfers all three buffers and detaches them on send', async ({ page }) => {
+test('the worker transfers planes and fragments and detaches them on send', async ({ page }) => {
   const transfers = []
   page.on('console', msg => {
-    if (msg.text().startsWith('planes moved ')) transfers.push(msg.text())
+    if (msg.text().startsWith('moved ')) transfers.push(msg.text())
   })
   const sizes = await page.evaluate(async () => {
     const entry = new URL(location.search ? '/no-jspi-worker.js' : '/build/worker.js', location)
@@ -288,23 +288,23 @@ test('the worker transfers all three buffers and detaches them on send', async (
           const buffers = list.filter(x => x instanceof ArrayBuffer)
           const sizes = buffers.map(b => b.byteLength)
           post.apply(this, arguments)
-          if (buffers.length === 3 && buffers.every(b => b.byteLength === 0))
-            console.log('planes moved ' + sizes.sort().join(','))
+          if (buffers.length && buffers.every(b => b.byteLength === 0))
+            console.log('moved ' + sizes.sort().join(','))
         }
       }
       await import('${entry}')
     `], { type: 'text/javascript' }))
     const r = await window.harness.software('hi10-aac.mkv', { workerUrl, publicPath: location.origin + '/build/' })
     try {
-      await r.init()
+      const header = (await r.init()).data
       const { frames: [f] } = await r.readVideo()
-      return [f.y, f.u, f.v].map(p => p.byteLength).sort().join(',')
+      return [[header], [(await r.read()).data], [f.y, f.u, f.v]].map(sent => 'moved ' + sent.map(p => p.byteLength).sort().join(','))
     } finally {
       await r.destroy()
       URL.revokeObjectURL(workerUrl)
     }
   })
-  expect(transfers).toContain('planes moved ' + sizes)
+  expect(transfers).toEqual(expect.arrayContaining(sizes))
 })
 
 test('delayed AC3 headers appear only on init and leave the first GOP available', async ({ page }) => {

@@ -406,6 +406,14 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'h264-aac-font.mkv',
+    why: 'FFmpeg 7.1 has no name for font/ttf and reads on for that track, which a seek must not do again',
+    seconds: 30,
+    inputs: inputs(),
+    attachment: 'font/ttf',
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
     name: 'theora-vorbis.ogv',
     why: 'a video codec no browser can play has to say so, not abort or produce an mp4 nothing accepts',
     seconds: 10,
@@ -443,6 +451,9 @@ second line
 third line
 `
 
+/** what an `attachment` fixture carries: no font, only bytes a test can compare */
+export const ATTACHMENT = Buffer.from(Uint8Array.from({ length: 300_000 }, (_, i) => i * 31 + (i >> 8)))
+
 /** FFmpeg's matroska muxer writes one edition, so mkvmerge writes the chapters */
 const chaptersXml = (editions, defaultEdition) => `<?xml version="1.0" encoding="UTF-8"?>
 <Chapters>
@@ -455,7 +466,7 @@ ${chapters.map(([title, start], index) => `  <ChapterAtom><ChapterUID>${(edition
 
 /** the spec decides the bytes, so its hash decides whether a cached fixture is still valid */
 const specHash = (fixture) =>
-  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : [])])).digest('hex').slice(0, 16)
+  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.attachment ? [fixture.attachment] : [])])).digest('hex').slice(0, 16)
 
 /** an element id keeps its length marker, a size drops it */
 const vint = (bytes, at, keepMarker) => {
@@ -532,6 +543,12 @@ const build = async (fixture) => {
     args.push('-i', coverPath)
     extra.push('-c:v:1', 'png', '-disposition:v:1', 'attached_pic')
     maps.push('-map', '2:v')
+  }
+
+  if (fixture.attachment) {
+    const attachmentPath = `${target}.attachment`
+    await writeFile(attachmentPath, ATTACHMENT)
+    extra.push('-attach', attachmentPath, '-metadata:s:t', `mimetype=${fixture.attachment}`, '-metadata:s:t', 'filename=font.ttf')
   }
 
   args.push(...fixture.args, ...extra, '-t', String(fixture.seconds), ...maps)

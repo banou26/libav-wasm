@@ -1,4 +1,3 @@
-import PQueue from 'p-queue'
 import type { Resolvers, ReadVideoOptions, ReadVideoResult } from './worker'
 export type { DecodedVideoFrame, ReadVideoOptions, ReadVideoResult, VideoInfo } from './worker'
 
@@ -116,8 +115,6 @@ const makeSession = async ({
     audioCodecs: audioCodecs ?? supportedAudioCodecs()
   })
 
-  const queue = new PQueue({ concurrency: 1 })
-
   /**
    * The one way transferring can go wrong, said out loud instead of left to be debugged.
    *
@@ -141,8 +138,8 @@ const makeSession = async ({
     const failed = { resolved: new ArrayBuffer(0), rejected: true }
     if (signal.aborted) return failed
     try {
-      const buffer = await withAbort(signal, read(Number(offset), Number(size)))
-      warnIfDetached(buffer, Number(offset))
+      const buffer = await withAbort(signal, read(offset, size))
+      warnIfDetached(buffer, offset)
       const owned = new Uint8Array(buffer).buffer
       return { resolved: transferReads ? transfer(owned) : owned, rejected: false }
     } catch { return failed }
@@ -150,29 +147,33 @@ const makeSession = async ({
 
   const controllers = new Set<AbortController>()
   let destroying: Promise<void> | undefined
+  // settles when the module is free: one call at a time, in order
+  let idle: Promise<unknown> = Promise.resolve()
 
+  // A string, not the default error: Chrome keeps every function on the stack an error was made on until something
+  // reads its `stack`, and osra keeps the signal, so a player closed during a read stayed in memory.
   const cancel = () => {
-    for (const controller of controllers) controller.abort()
+    for (const controller of controllers) controller.abort('Cancelled')
     controllers.clear()
   }
 
-  // Passing a signal to PQueue releases its slot as soon as it aborts, while
-  // FFmpeg may still be suspended in avio_read. Keep the slot until wasm returns.
+  // An aborted call answers at once, but keeps the module until FFmpeg, still suspended in avio_read, returns.
   const addTask = <T>(func: (controller: AbortController) => Promise<T>, interrupt = true): Promise<T> => {
     if (destroying) return Promise.reject(new Error('Remuxer destroyed'))
     if (interrupt) cancel()
     const controller = new AbortController()
     controllers.add(controller)
-    const task = queue.add(async () => {
+    const task = idle.then(() => {
       if (controller.signal.aborted) throw new Error('Cancelled')
       return func(controller)
-    }, { throwOnTimeout: true })
+    })
+    idle = task.then(() => {}, () => {})
     return withAbort(controller.signal, task).finally(() => controllers.delete(controller))
   }
 
   const destroy = () => destroying ??= (async () => {
     cancel()
-    await queue.onIdle()
+    await idle
     try { await remuxer.destroy() } finally { worker.terminate() }
   })()
 

@@ -330,10 +330,9 @@ const copyChunk = ({ data, subtitles, ...chunk }: WasmChunk) => {
     subtitles.delete()
     throw new Error('Cancelled')
   }
-  const buffer = new Uint8Array(data).buffer
   return {
     ...chunk,
-    data: buffer,
+    data: transfer(new Uint8Array(data).buffer),
     subtitles: vectorToArray(subtitles).map(({ isHeader, data, ...subtitle }) => {
       if (isHeader) throw new Error('Subtitle type is header')
       return { ...subtitle, type: 'dialogue', content: data }
@@ -405,66 +404,26 @@ const resolvers = {
         videoExtradata: new Uint8Array(vectorToArray(result.videoExtradata)).buffer,
         indexes: vectorToArray(result.indexes).map(({ index, timestamp, pos }) => ({ index, timestamp, pos })),
       })),
-      init: (read) => _remuxer.init(read).then(result => {
-        const typedArray = new Uint8Array(result.data.byteLength)
-        typedArray.set(result.data)
-        return {
-          data: typedArray.buffer,
-          timestampOffset: result.timestampOffset,
-          videoInfo: result.videoInfo,
-          hasAudio: result.hasAudio,
-          videoExtradata: new Uint8Array(vectorToArray(result.videoExtradata)).buffer,
-          attachments: vectorToArray(result.attachments).map(attachment => {
-            const data = new Uint8Array(module.HEAPU8.buffer, attachment.ptr, attachment.size)
-            const dataCopy = new Uint8Array(data)
-            return {
-              filename: attachment.filename,
-              mimetype: attachment.mimetype,
-              data: dataCopy.buffer
-            }
-          }),
-          subtitles: vectorToArray(result.subtitles).map((_subtitle) => {
-            const { isHeader, data, ...subtitle } = _subtitle
-            return {
-              ...subtitle,
-              type: isHeader ? 'header' : 'dialogue',
-              content: data
-            }
-          }),
-          audioStreams: vectorToArray(result.audioStreams).map(({ streamIndex, language, title }) => ({
-            streamIndex,
-            language,
-            title
-          })),
-          indexes: vectorToArray(result.indexes).map(({ index, timestamp, pos }) => ({
-            index,
-            timestamp,
-            pos
-          })),
-          chapters: vectorToArray(result.chapters).map(({ index, start, end, title }) => ({
-            index,
-            start,
-            end,
-            title
-          })),
-          info: {
-            input: {
-              audioMimeType: result.info.input.audioMimeType,
-              duration: result.info.input.duration,
-              formatName: result.info.input.formatName,
-              mimeType: result.info.input.mimeType,
-              videoMimeType: result.info.input.videoMimeType
-            },
-            output: {
-              audioMimeType: result.info.output.audioMimeType,
-              duration: result.info.output.duration,
-              formatName: result.info.output.formatName,
-              mimeType: result.info.output.mimeType,
-              videoMimeType: result.info.output.videoMimeType
-            }
-          }
-        }
-      }),
+      init: (read) => _remuxer.init(read).then((
+        { data, videoExtradata, attachments, subtitles, audioStreams, indexes, chapters, ...result }
+      ) => ({
+        ...result,
+        data: transfer(new Uint8Array(data).buffer),
+        videoExtradata: new Uint8Array(vectorToArray(videoExtradata)).buffer,
+        attachments: vectorToArray(attachments).map(({ filename, mimetype, ptr, size }) => ({
+          filename,
+          mimetype,
+          data: transfer(module.HEAPU8.slice(ptr, ptr + size).buffer),
+        })),
+        subtitles: vectorToArray(subtitles).map(({ isHeader, data, ...subtitle }) => ({
+          ...subtitle,
+          type: isHeader ? 'header' : 'dialogue',
+          content: data,
+        })),
+        audioStreams: vectorToArray(audioStreams),
+        indexes: vectorToArray(indexes),
+        chapters: vectorToArray(chapters),
+      })),
       destroy: () => _remuxer.delete(),
       seek: (read, timestamp) => _remuxer.seek(read, timestamp).then(copyChunk),
       read: read => _remuxer.read(read).then(copyChunk),
@@ -501,12 +460,20 @@ const resolvers = {
       setAudioStreamIndex: (index) => _remuxer.setAudioStreamIndex(index)
     } as Remuxer
 
-    const readToWasmRead = (read: ReadFunction) => (offset: number, size: number) =>
-      read(Number(offset), Number(size))
-        .then(
-          ({ resolved, rejected }) => ({ resolved: new Uint8Array(resolved), rejected }),
-          () => ({ resolved: new Uint8Array(0), rejected: true })
-        )
+    // FFmpeg goes back to the start of the file once it has read an index at the end of it (Matroska, many mp4), so the
+    // first block is kept rather than fetched twice.
+    let start = new Uint8Array(0)
+    const readToWasmRead = (read: ReadFunction) => async (offset: number, size: number) => {
+      if (offset < start.length) return { resolved: start.subarray(offset, offset + size), rejected: false }
+      try {
+        const { resolved, rejected } = await read(offset, size)
+        const bytes = new Uint8Array(resolved)
+        if (offset === 0) start = bytes
+        return { resolved: bytes, rejected }
+      } catch {
+        return { resolved: new Uint8Array(0), rejected: true }
+      }
+    }
 
     let videoFrameResolve: ((value: VideoFrame) => void) | undefined
     let videoFrameReject: ((reason?: any) => void) | undefined
