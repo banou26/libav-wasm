@@ -82,6 +82,20 @@ test.describe('remuxing', () => {
     }
   })
 
+  // the first picture of a film waits for its first fragment, as the one a seek lands on does
+  test('a film starts in short fragments, and playback goes back to whole GOPs', async ({ page }) => {
+    await open(page)
+    const { videoFragments } = await page.evaluate(() => window.harness.timeline('h264-aac.mkv', { reads: 24 }))
+    const starts = videoFragments.map((times) => Math.min(...times))
+    const lengths = starts.slice(1).map((start, i) => start - starts[i])
+    const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length
+    expect(lengths.length, 'not enough fragments to judge').toBeGreaterThan(14)
+    expect(starts[0]).toBeCloseTo(0, 2)
+    expect(lengths[0], `the first fragment covers ${lengths[0].toFixed(2)}s, the GOP is 2s`).toBeLessThan(1.4)
+    expect(mean(lengths.slice(0, 6))).toBeLessThan(1.4)
+    expect(mean(lengths.slice(-6)), 'fragments stayed short outside the window').toBeGreaterThan(1.8)
+  })
+
   test('MediaSource accepts the output', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.playable('h264-aac.mkv'))
@@ -756,15 +770,17 @@ test.describe('the timeline', () => {
   }
 
   /**
-   * Length-cut fragments after a seek must not split a B-frame reorder group across two moofs, nor shift the first
+   * Length-cut fragments must not split a B-frame reorder group across two moofs, nor shift the first
    * sample of a fragment onto the container's truncated packet duration. Splitting a reorder group makes a fragment
    * open with a B-frame whose presentation time sits before a frame the previous fragment closed over, so Firefox MSE
    * evicts that frame and repeats its neighbour.
    */
-  test('short seek fragments in a B-frame stream do not overlap in presentation time or drift at boundaries', async ({ page }) => {
+  test('short fragments in a B-frame stream do not overlap in presentation time or drift at boundaries', async ({ page }) => {
     await open(page)
     const source = await sourcePackets('h264-bframes-aac.mkv')
     for (const { label, target, audioCodecs, passthrough } of [
+      { label: 'passthrough audio, from the start', passthrough: true },
+      { label: 'transcoded audio, from the start', audioCodecs: [], passthrough: false },
       { label: 'passthrough audio, first GOP', target: 0, passthrough: true },
       { label: 'passthrough audio, second GOP', target: 12, passthrough: true },
       { label: 'transcoded audio, first GOP', target: 0, audioCodecs: [], passthrough: false },

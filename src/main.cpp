@@ -364,7 +364,8 @@ public:
   AVPacket* pending_audio = nullptr;
 
   /**
-   * How far past a seek target fragments are cut on LENGTH rather than on keyframes, in seconds.
+   * How far past a seek target, or the start of the file, fragments are cut on LENGTH rather than on
+   * keyframes, in seconds.
    *
    * Cutting everywhere costs more than it saves. Measured over 60s of continuous reading, one second
    * fragments took 58 worker round trips and 1705ms where GOP fragments took 13 and 1489ms, so
@@ -373,9 +374,12 @@ public:
    *
    * Wide enough to cover what a seek actually reads: the distance back to the keyframe plus the
    * runway the caller builds before it moves the playhead.
+   *
+   * The start of a file waits for its first fragment just as a seek does. Over 50 Mb/s, a film with a
+   * keyframe every ten seconds had its first fragment after 2.5s, and after 0.8s cut this way.
    */
   static constexpr double SEEK_FRAGMENT_WINDOW = 12.0;
-  /** Media time up to which the window above applies, or negative when no seek is being served. */
+  /** Media time up to which the window above applies, or negative before the file is opened. */
   double cut_on_length_until = -1;
 
   /* The fragment closed during this read, which is the one being reported. */
@@ -1994,6 +1998,7 @@ public:
     read_data_function = read_function;
 
     reset_fragment();
+    cut_on_length_until = SEEK_FRAGMENT_WINDOW;
     write_vector.clear();
     attachments.clear();
     subtitles.clear();
@@ -2460,7 +2465,7 @@ public:
        * decodable on its own, so the keyframe cannot be the packet that ends one.
        *
        * Two reasons to close. A keyframe, which is what frag_keyframe did and what playback wants,
-       * and length, but only while serving a seek. See SEEK_FRAGMENT_WINDOW for why length cutting is
+       * and length, but only after a seek or the start. See SEEK_FRAGMENT_WINDOW for why length cutting is
        * not worth doing the rest of the time.
        */
       int ret = flush_pending_video(vpkt->dts);
