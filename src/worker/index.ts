@@ -44,8 +44,15 @@ export type DecodedVideoFrame = VideoFormat & {
   generation: number
 }
 
-/** Read up to maxFrames (default 1) before the exclusive content time untilMs. */
-export type ReadVideoOptions = { maxFrames?: number, untilMs?: number }
+/**
+ * Read up to maxFrames (default 1) before the exclusive content time untilMs.
+ *
+ * fromMs is the time the sound has reached, for a reader whose pictures follow it. Pictures before it are not handed out,
+ * except the last one of the film. A decoder that is behind leaves out the pictures no other one needs. When the picture
+ * would still come more than 300 ms late, it goes on from a keyframe if that is sooner, which can be one after fromMs.
+ * Such a read ends after about 40 ms of work, with the pictures it has by then, so an empty batch means to ask again.
+ */
+export type ReadVideoOptions = { maxFrames?: number, untilMs?: number, fromMs?: number }
 
 /** A seek increments generation. On backpressure, consume read() before requesting more video. */
 export type ReadVideoResult = {
@@ -220,7 +227,7 @@ export interface RemuxerInstance {
     timestampOffset: number
   }>
   delete: () => void
-  readVideo: (read: WASMReadFunction, maxFrames: number, untilMs: number, emit: EmitFrame) => Promise<Omit<ReadVideoResult, 'frames'>>
+  readVideo: (read: WASMReadFunction, maxFrames: number, untilMs: number, fromMs: number, emit: EmitFrame) => Promise<Omit<ReadVideoResult, 'frames'>>
   seek: (read: WASMReadFunction, timestamp: number) => Promise<WasmChunk>
   read: (read: WASMReadFunction) => Promise<WasmChunk>
   initThumbnail: (read: WASMReadFunction) => Promise<ThumbnailInitResult>
@@ -608,8 +615,8 @@ const resolvers = {
         return remuxer.seek(readToWasmRead(read), timestamp)
       },
       read: (read: ReadFunction) => remuxer.read(readToWasmRead(read)),
-      readVideo: async (read: ReadFunction, { maxFrames = 1, untilMs = Infinity }: ReadVideoOptions) => {
-        if (!Number.isSafeInteger(maxFrames) || maxFrames <= 0 || maxFrames > 0x7fffffff || Number.isNaN(untilMs))
+      readVideo: async (read: ReadFunction, { maxFrames = 1, untilMs = Infinity, fromMs = -Infinity }: ReadVideoOptions) => {
+        if (!Number.isSafeInteger(maxFrames) || maxFrames <= 0 || maxFrames > 0x7fffffff || [untilMs, fromMs].some(Number.isNaN))
           throw new RangeError('Invalid video read limits')
         const frames: FrameBuffers[] = []
         let batchBytes = 0
@@ -635,7 +642,7 @@ const resolvers = {
           batchBytes += yStride * info.height + 2 * uStride * rows
           return batchBytes >= 32 * 1024 * 1024
         }
-        const result = await _remuxer.readVideo(readToWasmRead(read), maxFrames, untilMs, emit)
+        const result = await _remuxer.readVideo(readToWasmRead(read), maxFrames, untilMs, fromMs, emit)
         return { ...result, frames }
       },
       setAudioStreamIndex: async (index: number) => { pendingAudioIndex = index },

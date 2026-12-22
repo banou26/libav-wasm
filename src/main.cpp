@@ -219,7 +219,15 @@ public:
   bool sound_alone = false;
   unsigned generation = 0;
   AVFrame* video_frame = nullptr;
+  /** Pictures before this are not handed out. */
   double seek_ms = 0;
+  /** Whether the picture there has come out, or the packets before it were dropped for it, which waits for it to come. */
+  enum { Aiming, Jumped, Reached } aim = Aiming;
+  /** The latest time among the video packets read since the last seek. */
+  double newest_ms = -INFINITY;
+  /** Milliseconds of work per millisecond of film, over the pictures that were late. */
+  double pace = 0;
+  bool layered = false;
   double next_frame_ms = 0;
   double fps = 0;
   bool demux_eof = false;
@@ -238,9 +246,10 @@ public:
       return n;
     }
 
-    bool push(Packet& pkt) {
+    // An empty queue takes any packet, so that even one over the limit reaches its reader.
+    bool push(Packet& pkt, size_t limit) {
       size_t n = size(pkt.get());
-      if (n > 32 * 1024 * 1024 - bytes || packets.size() >= 16384) return false;
+      if (!packets.empty() && (bytes + n > limit || packets.size() >= 16384)) return false;
       packets.push_back(std::move(pkt));
       bytes += n;
       return true;
@@ -253,6 +262,7 @@ public:
       return pkt;
     }
   };
+  static constexpr size_t QUEUE_BYTES = 32 * 1024 * 1024;
   PacketQueue video_packets, audio_packets;
   Packet blocked_packet;
 
@@ -330,6 +340,15 @@ public:
 
   /** The same for sound read on its own, past the first seconds after a seek: about a GOP, for as few round trips. */
   static constexpr double SOUND_FRAGMENT_SECONDS = 10.0;
+
+  /**
+   * How late a picture may come before the decoder looks for a keyframe to go on from. Simulated on computers that take 1.3
+   * to 3 times as long as the film lasts: with a keyframe every second, 600 ms or more showed fewer pictures, twice as late
+   * or later, and 150 ms showed no more. With one every ten seconds it made no difference.
+   */
+  static constexpr double LATE_MS = 300;
+  /** After this much work a decoder that follows the sound hands over what it has, and hears where the sound is now. */
+  static constexpr double BUSY_MS = 40;
 
   /* The fragment being written. frag_custom leaves it to this class to decide where one ends. */
   bool frag_open = false;
@@ -535,7 +554,7 @@ public:
    * code, NAL. movenc converts that form itself when muxing, but the codec string has to be built before
    * the first packet is written, so the profile and level get read out of the SPS directly.
    */
-  const uint8_t* find_annexb_nal(const uint8_t* data, int size, int nal_type, bool is_hevc, int* out_size) {
+  static const uint8_t* find_annexb_nal(const uint8_t* data, int size, int nal_type, bool is_hevc, int* out_size) {
     for (int i = 0; i + 3 < size; i++) {
       if (data[i] != 0 || data[i + 1] != 0) continue;
       int start;
@@ -1665,14 +1684,8 @@ public:
     return packet && packet->data && packet->size > 0;
   }
 
-  // The two readers share one cursor. Keep the packet that crossed the bound
-  // separately so even a single oversize packet can be consumed by its reader.
-  int next_packet(bool video, AVPacket*& out) {
-    PacketQueue& own = video ? video_packets : audio_packets;
-    if (!own.packets.empty()) {
-      out = own.pop();
-      return 0;
-    }
+  // The two readers share one cursor. A packet that finds the queue of its reader full waits beside it.
+  int queue_packet(size_t video_limit = QUEUE_BYTES) {
     if (demux_eof) return AVERROR_EOF;
     for (;;) {
       Packet pkt = std::move(blocked_packet);
@@ -1687,15 +1700,64 @@ public:
       bool is_video = index == video_stream_index;
       if (!is_video && index != audio_index &&
           input_format_context->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) continue;
-      if (video == is_video) {
-        out = pkt.release();
-        return 0;
-      }
-      if (!(is_video ? video_packets : audio_packets).push(pkt)) {
-        blocked_packet = std::move(pkt);
-        return AVERROR(ENOBUFS);
-      }
+      if (is_video) newest_ms = max(newest_ms, packet_ms(pkt.get()));
+      if (is_video ? video_packets.push(pkt, video_limit) : audio_packets.push(pkt, QUEUE_BYTES)) return 0;
+      blocked_packet = std::move(pkt);
+      return AVERROR(ENOBUFS);
     }
+  }
+
+  int next_packet(bool video, AVPacket*& out) {
+    PacketQueue& own = video ? video_packets : audio_packets;
+    while (own.packets.empty())
+      if (int ret = queue_packet(); ret < 0) return ret;
+    out = own.pop();
+    return 0;
+  }
+
+  // A video packet without a time counts as after all others, and is never late.
+  double packet_ms(const AVPacket* pkt) {
+    const int64_t time = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+    if (time == AV_NOPTS_VALUE) return INFINITY;
+    return content_seconds(time, input_format_context->streams[video_stream_index]->time_base) * 1000;
+  }
+
+  /**
+   * Aims at the picture that is on screen when the sound is at `from_ms`. When it would come more than LATE_MS late, the
+   * decoder goes on from a keyframe instead if that has the picture with the sound sooner: from the last one that the sound
+   * has passed, or from the next one, and the picture stands still until then.
+   *
+   * The aim moves on only once its picture is out, or a computer that takes longer for a picture than it lasts shows none.
+   */
+  int catch_up(double from_ms) {
+    auto& queue = video_packets.packets;
+    int ret = 0;
+    while (newest_ms < from_ms && (ret = queue_packet()) >= 0);
+    double behind = queue.empty() ? 0 : from_ms - packet_ms(queue.front().get());
+    size_t dropped = 0;
+    for (size_t i = 1; aim != Jumped && behind * pace > LATE_MS; ++i) {
+      while (i >= queue.size() && (ret = queue_packet(4 * QUEUE_BYTES)) >= 0);
+      // the packets after one that sets up the decoder anew need it
+      if (i >= queue.size() || av_packet_get_side_data(queue[i - 1].get(), AV_PKT_DATA_NEW_EXTRADATA, nullptr)) break;
+      const double ahead = packet_ms(queue[i].get()) - from_ms;
+      if (pace < 1 && ahead > behind * pace / (1 - pace)) break;
+      if (!(queue[i]->flags & AV_PKT_FLAG_KEY)) continue;
+      behind = -ahead;
+      dropped = i;
+    }
+    if (dropped) {
+      while (dropped--) Packet(video_packets.pop());
+      avcodec_flush_buffers(video_decoder_avcc);
+      av_frame_unref(video_frame);
+      seek_ms = max(packet_ms(queue.front().get()), min(from_ms, newest_ms));
+      aim = Jumped;
+    } else if (aim == Reached) {
+      seek_ms = max(seek_ms, min(from_ms, newest_ms));
+      aim = Aiming;
+    }
+    // nothing comes after the last picture, which a seek past it would leave out
+    if (demux_eof) seek_ms = min(seek_ms, newest_ms);
+    return ret == AVERROR_EOF || ret == AVERROR(ENOBUFS) ? 0 : min(ret, 0);
   }
 
   void reset_video() {
@@ -1703,6 +1765,8 @@ public:
     audio_packets = {};
     blocked_packet.reset();
     demux_eof = false;
+    aim = Aiming;
+    newest_ms = -INFINITY;
     next_frame_ms = 0;
     if (video_frame) av_frame_unref(video_frame);
     if (video_decoder_avcc) avcodec_flush_buffers(video_decoder_avcc);
@@ -1772,27 +1836,39 @@ public:
     return info;
   }
 
-  val read_video(val read_function, int max_frames, double until_ms, val emit) {
+  val read_video(val read_function, int max_frames, double until_ms, double from_ms, val emit) {
     resolved_promise.await();
     if (!software || !video_frame) throw runtime_error("readVideo requires init with video: 'software'");
     read_data_function = read_function;
     const auto base = input_format_context->streams[video_stream_index]->time_base;
-    int ret = 0;
-    for (int count = 0; count < max_frames;) {
+    const auto length_ms = [&](int64_t duration) {
+      return duration > 0 ? duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0;
+    };
+    const bool following = from_ms > -INFINITY;
+    const double started = emscripten_get_now();
+    int ret = following ? catch_up(from_ms) : 0;
+    for (int count = 0; count < max_frames && ret >= 0;) {
       // A frame held at the exclusive time limit is already out of the decoder.
       if (!video_frame->data[0]) {
         ret = avcodec_receive_frame(video_decoder_avcc, video_frame);
         if (ret == AVERROR_EOF) break;
         if (ret == AVERROR(EAGAIN)) {
+          if (following && emscripten_get_now() - started > BUSY_MS) { ret = 0; break; }
           AVPacket* pkt = nullptr;
           ret = next_packet(true, pkt);
           if (ret == AVERROR_EXIT || ret == AVERROR(ENOBUFS)) break;
           if (ret < 0 && ret != AVERROR_EOF) throw runtime_error(ffmpegErrStr(ret));
+          const double before = emscripten_get_now();
+          // the newest one may be the last of the film
+          const bool late = following && pkt && packet_ms(pkt) < max(seek_ms, min(newest_ms, from_ms + before - started));
+          video_decoder_avcc->skip_frame = late && !layered ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+          const double film = pkt ? length_ms(pkt->duration) : 0;
           // A null packet at input EOF starts the drain. Keep receiving across
           // batch boundaries until the decoder itself returns EOF.
           ret = avcodec_send_packet(video_decoder_avcc, pkt);
           av_packet_free(&pkt);
           if (ret < 0) throw runtime_error("Video packet: " + ffmpegErrStr(ret));
+          if (late && film > 0) pace += ((emscripten_get_now() - before) / film - pace) / 16;
           continue;
         }
         if (ret < 0) throw runtime_error("Video frame: " + ffmpegErrStr(ret));
@@ -1800,10 +1876,11 @@ public:
       const auto* f = video_frame;
       double pts_ms = f->best_effort_timestamp == AV_NOPTS_VALUE
         ? next_frame_ms : content_seconds(f->best_effort_timestamp, base) * 1000;
-      double duration_ms = f->duration > 0 ? f->duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0;
+      double duration_ms = length_ms(f->duration);
       if (pts_ms >= until_ms) break;
       next_frame_ms = pts_ms + duration_ms;
       if (pts_ms + 0.001 >= seek_ms) {
+        aim = Reached;
         val info = video_format(f);
         info.set("ptsMs", pts_ms);
         info.set("durationMs", duration_ms);
@@ -1829,10 +1906,21 @@ public:
     return result;
   }
 
+  // HEVC marks a picture as unused for the pictures of its own temporal layer. Those of a higher layer may still need it.
+  static bool has_temporal_layers(const AVCodecParameters* par) {
+    if (par->codec_id != AV_CODEC_ID_HEVC) return false;
+    const uint8_t* data = par->extradata;
+    if (par->extradata_size > 22 && data[0] == 1) return (data[21] >> 3 & 7) != 1;
+    int size = 0;
+    const uint8_t* sps = data ? find_annexb_nal(data, par->extradata_size, 33, true, &size) : nullptr;
+    return size < 3 || (sps[2] >> 1 & 7) > 0;
+  }
+
   bool open_video_decoder() {
     if (video_decoder_avcc) return true;
 
     AVStream* video_stream = input_format_context->streams[video_stream_index];
+    layered = has_temporal_layers(video_stream->codecpar);
     video_decoder_avc = avcodec_find_decoder(video_stream->codecpar->codec_id);
     if (!video_decoder_avc) return false;
 

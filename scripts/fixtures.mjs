@@ -127,6 +127,13 @@ export const FIXTURES = [
     args: [...encode(240), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'h264-unneeded.mkv',
+    why: 'seven of eight pictures are B-frames no other one needs, which a decoder behind the sound leaves out',
+    seconds: 5,
+    inputs: inputs('640x360', 24),
+    args: ['-vf', 'noise=alls=30:allf=t', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30', '-g', '240', '-bf', '7', '-b_strategy', '0', '-sc_threshold', '0', '-x264-params', 'b-pyramid=none', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
     name: 'h264-ac3.mkv',
     why: 'ac3 used to abort the whole module inside avformat_write_header',
     seconds: 30,

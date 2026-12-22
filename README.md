@@ -95,6 +95,12 @@ const afterSeek = await session.seek(90) // seconds in both modes
   can mean the next frame is at the time limit.
   Plane strides are bytes. Each tightly packed Y, U and V array owns its buffer. Read 10-bit
   samples as little-endian unsigned 16-bit values. Frame metadata overrides the probe.
+- `fromMs` keeps the pictures with a sound that runs on by itself: pass the time it has reached with
+  every call. Pictures before it are not handed out, except the last one of the film. A decoder that is
+  behind leaves out the pictures no other one needs. When the picture would still come more than 300 ms
+  late, it goes on from a keyframe if that is sooner, which can be one after `fromMs`: the picture stands
+  still until then. It looks for one in up to 128 MiB of packets. Such a call ends after about 40 ms of
+  work, so on an empty batch ask again.
 - `seek(seconds)` returns the first audio chunk and a new `generation`. Discard frames from older
   generations. The decoder prerolls from a keyframe and returns frames starting at the target.
   `setAudioStreamIndex(index)` takes effect on the next seek. A seek or `destroy()` rejects
