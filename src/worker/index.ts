@@ -382,6 +382,29 @@ const withReadableErrors = <T extends object>(module: EmscriptenModule, instance
   })
 }
 
+/** Previews are drawn as the film is shown, pixel shape and turn included, as large as fits this box. */
+const THUMBNAIL_WIDTH = 355
+const THUMBNAIL_HEIGHT = 200
+
+const makeThumbnail = (info: VideoInfo) => {
+  const sideways = info.rotation % 180 !== 0
+  const [boxWidth, boxHeight] = sideways ? [THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH] : [THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT]
+  const shape = info.width && info.height ? info.width * info.sarNum / info.sarDen / info.height : 16 / 9
+  // the picture before its turn
+  const width = Math.max(1, Math.round(Math.min(boxWidth, boxHeight * shape)))
+  const height = Math.max(1, Math.round(Math.min(boxHeight, boxWidth / shape)))
+  const canvas = new OffscreenCanvas(sideways ? height : width, sideways ? width : height)
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('OffscreenCanvas not supported')
+  const draw = (picture: CanvasImageSource) => {
+    context.translate(canvas.width / 2, canvas.height / 2)
+    context.rotate(info.rotation * Math.PI / 180)
+    context.drawImage(picture, -width / 2, -height / 2, width, height)
+    context.resetTransform()
+  }
+  return { canvas, context, width, height, draw }
+}
+
 const resolvers = {
   makeRemuxer: async (
     { publicPath, length, bufferSize, audioStreamIndex, audioCodecs, video }:
@@ -502,14 +525,9 @@ const resolvers = {
       }
     })
     let videoDecoder: VideoDecoder | undefined
-    let thumbnailCanvas: { canvas: OffscreenCanvas, context: OffscreenCanvasRenderingContext2D } | undefined
-    const ensureCanvas = () => {
-      if (thumbnailCanvas) return thumbnailCanvas
-      const canvas = new OffscreenCanvas(200 * 16/9, 200)
-      const context = canvas.getContext('2d')
-      if (!context) throw new Error('OffscreenCanvas not supported')
-      return (thumbnailCanvas = { canvas, context })
-    }
+    let videoInfo: VideoInfo | undefined
+    let thumbnail: ReturnType<typeof makeThumbnail> | undefined
+    const ensureThumbnail = () => thumbnail ??= makeThumbnail(videoInfo!)
 
     // hw decoders repeat the first frame under this one-keyframe-per-flush pattern, so a software decoder
     // is not a preference here, it is the only correct one. Falling back to a HARDWARE one was silently
@@ -538,14 +556,12 @@ const resolvers = {
     // film, or by `toSdr` where the browser leaves that out. Chrome also adapts a film to its MaxCLL, which no tag carries.
     let tagged: VideoColorSpaceInit | undefined
     let toSdr: ReturnType<typeof sdrMapper>
-    const thumbnailPng = async (picture: VideoFrame | ImageData) => {
-      const { canvas, context } = ensureCanvas()
+    const thumbnailPng = async (picture: VideoFrame | ImageBitmap) => {
+      const { canvas, context, draw } = ensureThumbnail()
       // Safari 26 converts a frame its own decoder tagged (AV1, on a device with a chip for it), though not one tagged here
-      const converted = 'close' in picture && (picture.colorSpace.primaries as string) === 'bt2020'
-      if ('close' in picture) {
-        context.drawImage(picture, 0, 0, canvas.width, canvas.height)
-        picture.close()
-      } else context.putImageData(picture, 0, 0)
+      const converted = 'colorSpace' in picture && (picture.colorSpace.primaries as string) === 'bt2020'
+      draw(picture)
+      picture.close()
       if (toSdr && !converted) {
         const image = context.getImageData(0, 0, canvas.width, canvas.height)
         const { data } = image
@@ -577,11 +593,13 @@ const resolvers = {
       init: async (read: ReadFunction) => {
         applyAudioIndex()
         const initResult = await remuxer.init(readToWasmRead(read))
+        videoInfo = initResult.videoInfo
         if (video === 'passthrough') await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata, initResult.videoInfo)
         return initResult
       },
       initThumbnail: async (read: ReadFunction) => {
         const initResult = await remuxer.initThumbnail(readToWasmRead(read))
+        videoInfo = initResult.videoInfo
         await chooseDecoder(initResult.videoMimeType, initResult.videoExtradata, initResult.videoInfo)
         return initResult
       },
@@ -627,12 +645,12 @@ const resolvers = {
         // which repeats the first frame. The build already carries h264, hevc and swscale, so this costs
         // nothing extra and the caller cannot tell the paths apart. Slower, which is right for a preview.
         if (!useWebCodecs) {
-          const { width, height } = ensureCanvas().canvas
+          const { width, height } = ensureThumbnail()
           const { data } = await remuxer.decodeKeyframe(readToWasmRead(read), timestamp, width, height)
           const rgba = new Uint8ClampedArray(data)
           return thumbnailPng(tagged
             ? new VideoFrame(rgba, { format: 'RGBA', codedWidth: width, codedHeight: height, timestamp: 0, colorSpace: tagged })
-            : new ImageData(rgba, width, height))
+            : await createImageBitmap(new ImageData(rgba, width, height)))
         }
         const readResult = await remuxer.readKeyframe(readToWasmRead(read), timestamp)
         if (!readResult.data?.byteLength) throw new Error('empty keyframe data')

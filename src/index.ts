@@ -208,6 +208,7 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
         }))
       }
     }, false),
+    /** As the thumbnailer's readKeyframe, for a remuxer that is never read or sought. */
     readKeyframe: (timestamp: number) => software || options.video === 'none'
       ? Promise.reject<ArrayBuffer>(new Error('Use makeThumbnailer for thumbnails unless video is passed through'))
       : addTask(controller => remuxer.readKeyframe(wasmRead(controller), timestamp)),
@@ -243,6 +244,10 @@ export const makeThumbnailer = async (options: MakeTransmuxerOptions) => {
   return {
     worker,
     init: () => addTask((abortController) => remuxer.initThumbnail(wasmRead(abortController))),
+    /**
+     * A PNG of the keyframe at or before `timestamp`, in seconds. It is upright and in the shape the film is shown in, and
+     * as large as fits 355 by 200 pixels.
+     */
     readKeyframe: (timestamp: number) => addTask((abortController) => remuxer.readKeyframe(wasmRead(abortController), timestamp)),
     destroy
   }

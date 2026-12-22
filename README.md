@@ -129,7 +129,8 @@ the end of the file, the library says so on the console.
 
 `makeThumbnailer` opens the same file with no muxer, no encoder and no stream map, for `readKeyframe(t)`
 alone. Use it rather than a remuxer: `readKeyframe` seeks backward on the input, which an output muxer
-cannot follow, and a thumbnailer has no muxer to damage.
+cannot follow, and a thumbnailer has no muxer to damage. The PNG is upright and in the shape the film is
+shown in, as large as fits 355 by 200 pixels.
 
 ## Building
 

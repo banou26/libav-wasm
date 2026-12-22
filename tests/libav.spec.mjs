@@ -975,6 +975,22 @@ test.describe('thumbnails', () => {
     })
   }
 
+  // as large as fits the 355x200 of a 16:9 film
+  for (const [name, film, width, height, quarters] of [
+    ['mirrored.mp4', '4:3', 267, 200, 'red lime blue yellow'],
+    ['container-shape.webm', '2.4:1 in pixels that are not square', 355, 148, 'red lime blue yellow'],
+    ['phone.mp4', 'upright, stored on its side', 113, 200, 'lime blue yellow red'],
+  ]) {
+    test(`a preview shows the whole film as it is shown (${film})`, async ({ page }) => {
+      await open(page)
+      // decoded by WebCodecs, then by libav
+      for (const workerUrl of [undefined, '/no-webcodecs-worker.js']) {
+        const { shots } = await page.evaluate(([n, url]) => window.harness.thumbnails(n, [1], { workerUrl: url }), [name, workerUrl])
+        expect(shots[0]).toMatchObject({ width, height, quarters })
+      }
+    })
+  }
+
   test('the thumbnailer opens a file whose audio the muxer refuses', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.thumbnails('h264-truehd.mkv', [4, 8]))

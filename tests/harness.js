@@ -34,10 +34,10 @@ const centrePixel = async (png, row = []) => {
   const context = canvas.getContext('2d')
   context.drawImage(bitmap, 0, 0)
   const { data } = context.getImageData(Math.floor(bitmap.width / 2), Math.floor(bitmap.height / 2), 1, 1)
-  const size = { width: bitmap.width, height: bitmap.height }
   const pixels = row.map(x => [...context.getImageData(Math.floor(bitmap.width * x), Math.floor(bitmap.height / 2), 1, 1).data.slice(0, 3)])
+  const picture = describePicture(bitmap, bitmap.width, bitmap.height)
   bitmap.close()
-  return { r: data[0], g: data[1], b: data[2], ...size, pixels }
+  return { r: data[0], g: data[1], b: data[2], ...picture, pixels }
 }
 
 const COLOURS = { 100: 'red', '010': 'lime', '001': 'blue', 110: 'yellow' }
