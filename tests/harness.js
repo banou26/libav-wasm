@@ -193,8 +193,8 @@ window.harness = {
 
   /**
    * The pictures handed to a reader whose sound is at `from` ms and `pass` ms further with every call, up to the end of the
-   * film or only the first one. On a worker with a `tick` every look at the clock is that many ms later, so its decoder
-   * seems equally slow in every run. Before that, the sound is read until it was `refused` that often.
+   * film or to the `first` one that is not before `from`. On a worker with a `tick` every look at the clock is that many ms
+   * later, so its decoder seems equally slow in every run. Before that, the sound is read until it was `refused` that often.
    */
   async follow(name, { from, pass = 0, tick, seek, first = false, refused = 0 }) {
     const entry = new URL(DEFAULT_WORKER, location)
@@ -215,7 +215,7 @@ window.harness = {
         for (const { ptsMs, y, u, v } of frames) {
           pictures.push({ call, ptsMs: Math.round(ptsMs), sha256: await hexSha256(await new Blob([y, u, v]).arrayBuffer()) })
         }
-        if (finished || (first && frames.length)) break
+        if (finished || (first && pictures.at(-1)?.ptsMs >= (from ?? 0))) break
       }
       return { pictures, ms: performance.now() - start }
     } finally {

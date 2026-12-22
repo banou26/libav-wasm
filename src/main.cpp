@@ -219,10 +219,10 @@ public:
   bool sound_alone = false;
   unsigned generation = 0;
   AVFrame* video_frame = nullptr;
-  /** Pictures before this are not handed out. */
+  /** Pictures before this are not handed out: the target of the last seek, or the keyframe the decoder went on from. */
   double seek_ms = 0;
-  /** For a decoder that follows the sound: whether the picture at seek_ms is out, still to come, or to come after a jump. */
-  enum { Reached, Aiming, Jumped } aim = Reached;
+  /** Whether the decoder went on from a keyframe and has handed out no picture since. */
+  bool jumped = false;
   /** The latest time among the video packets read since the last seek. */
   double newest_ms = -INFINITY;
   /** The milliseconds of work for a late packet, and how much further in the film a packet is, on average. */
@@ -1728,11 +1728,9 @@ public:
   }
 
   /**
-   * Aims at the first picture that the sound has not passed at `from_ms`. When it would come more than LATE_MS late, the
-   * decoder goes on from the last keyframe the sound has passed. When that is too late as well, and the next keyframe comes
-   * before the decoder has caught up, it goes on from that one, and the picture stands still until then.
-   *
-   * The aim moves on only once its picture is out, or a computer that takes longer for a picture than it lasts shows none.
+   * When the first picture that the sound has not passed at `from_ms` would come more than LATE_MS late, the decoder goes on
+   * from the last keyframe the sound has passed. When that is too late as well, and the next keyframe comes before the
+   * decoder has caught up, it goes on from that one, and the picture stands still until then.
    */
   int catch_up(double from_ms) {
     auto& queue = video_packets.packets;
@@ -1742,7 +1740,7 @@ public:
     // milliseconds of work for a millisecond of film
     const double pace = cost / step;
     size_t dropped = 0;
-    const bool look = aim != Jumped && behind * pace > LATE_MS;
+    const bool look = !jumped && behind * pace > LATE_MS;
     for (size_t i = 1; look; ++i) {
       while (i >= queue.size() && (ret = queue_packet(4 * QUEUE_BYTES)) >= 0);
       // the packets after one that sets up the decoder anew need it
@@ -1758,11 +1756,8 @@ public:
       while (dropped--) Packet(video_packets.pop());
       avcodec_flush_buffers(video_decoder_avcc);
       av_frame_unref(video_frame);
-      seek_ms = max(packet_ms(queue.front().get()), min(from_ms, newest_ms));
-      aim = Jumped;
-    } else if (aim == Reached) {
-      seek_ms = max(seek_ms, min(from_ms, newest_ms));
-      aim = Aiming;
+      seek_ms = max(seek_ms, packet_ms(queue.front().get()));
+      jumped = true;
     }
     // nothing comes after the last picture, which a seek past it would leave out
     if (demux_eof) seek_ms = min(seek_ms, newest_ms);
@@ -1774,7 +1769,7 @@ public:
     audio_packets = {};
     blocked_packet.reset();
     demux_eof = false;
-    aim = Reached;
+    jumped = false;
     newest_ms = -INFINITY;
     next_frame_ms = 0;
     if (video_frame) av_frame_unref(video_frame);
@@ -1892,7 +1887,7 @@ public:
       if (pts_ms >= until_ms) break;
       next_frame_ms = pts_ms + duration_ms;
       if (pts_ms + 0.001 >= seek_ms) {
-        aim = Reached;
+        jumped = false;
         val info = video_format(f);
         info.set("ptsMs", pts_ms);
         info.set("durationMs", duration_ms);
