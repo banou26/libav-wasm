@@ -198,6 +198,21 @@ test('an audio switch on seek rebuilds the AAC transcoder and advances video gen
   expect(sizes[2]).toBe(sizes[0])
 })
 
+test('an audio switch asked for right after a seek waits for the next one', async ({ page }) => {
+  const [during, after] = await page.evaluate(async () => {
+    const r = await window.harness.software('mpeg4-dual.mkv')
+    try {
+      const { audioStreams } = await r.init()
+      const seeking = r.seek(2)
+      const switching = r.setAudioStreamIndex(audioStreams[1].streamIndex)
+      const during = (await seeking).data.byteLength
+      await switching
+      return [during, (await r.seek(2)).data.byteLength]
+    } finally { await r.destroy() }
+  })
+  expect(after).toBeGreaterThan(during * 1.5)
+})
+
 test('backpressure retains the packet at the video queue boundary', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const r = await window.harness.software('raw-queue.nut')

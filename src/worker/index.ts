@@ -467,7 +467,8 @@ const resolvers = {
       if (offset < start.length) return { resolved: start.subarray(offset, offset + size), rejected: false }
       try {
         const { resolved, rejected } = await read(offset, size)
-        const bytes = new Uint8Array(resolved)
+        // never more than was asked for: FFmpeg's buffer holds no more
+        const bytes = new Uint8Array(resolved).subarray(0, size)
         if (offset === 0) start = bytes
         return { resolved: bytes, rejected }
       } catch {

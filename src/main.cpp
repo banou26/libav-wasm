@@ -2623,9 +2623,11 @@ public:
       video_stream->time_base
     );
 
-    // A read this seek cancelled left AVERROR_EXIT in pb->error, which avio_seek does not clear and avio_read
-    // returns in place of EOF, so the end of the file read as cancelled and the trailer was never written.
+    // A read this seek cancelled left both of these set, and avio_seek clears neither. avio_read returned the error in
+    // place of EOF, so the end of the file read as cancelled and the trailer was never written. With eof_reached,
+    // avio_seek refuses to go a short way forward, so a seek that replaced another one failed as cancelled.
     input_format_context->pb->error = 0;
+    input_format_context->pb->eof_reached = 0;
     int ret = software ? seek_video(seek_target, video_stream->time_base)
                        : av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) {

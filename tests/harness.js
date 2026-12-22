@@ -437,6 +437,40 @@ window.harness = {
     } finally { await remuxer.destroy() }
   },
 
+  /**
+   * Seeks to `target`, leaves the n-th read of that seek unanswered, and replaces it with a seek to `next`: what the
+   * second one answers, for n from 1 to `reads`, after the answer when nothing got stuck.
+   */
+  async replacedSeeks(name, { bufferSize, target, next, reads }) {
+    const { length, read } = await sourceFor(name)
+    let left = 0
+    let onStuck
+    const source = (offset, size) => --left ? read(offset, size) : new Promise(() => onStuck())
+    const answers = []
+    for (let n = 0; n <= reads; n++) {
+      const remuxer = await makeRemuxer({ ...common(length, source), bufferSize })
+      try {
+        await remuxer.init()
+        const stuck = new Promise((resolve) => { onStuck = resolve })
+        left = n
+        await Promise.race([stuck, remuxer.seek(target).catch(() => {})])
+        left = 0
+        answers.push(await remuxer.seek(next).then(({ data }) => hexSha256(data), (error) => error.message))
+      } finally { await remuxer.destroy() }
+    }
+    return answers
+  },
+
+  /** what a file opens, plays and seeks with when its reader answers `extra` bytes more than it was asked for */
+  async overlongReads(name, extra) {
+    const { length, read } = await sourceFor(name)
+    const remuxer = await makeRemuxer({ ...common(length, (offset, size) => read(offset, size + extra)), bufferSize: 65_536 })
+    try {
+      const header = await remuxer.init()
+      return Promise.all([header, await remuxer.read(), await remuxer.seek(30)].map(({ data }) => hexSha256(data)))
+    } finally { await remuxer.destroy() }
+  },
+
   /** one read left waiting on the source, a seek that cancels it, then reads until the file ends */
   async cancelledReadThenEnd(name, { bufferSize, target }) {
     const { length, read } = await sourceFor(name)

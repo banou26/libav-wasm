@@ -376,6 +376,15 @@ for (const name of ['h264-aac.mkv', 'h264-aac.mp4']) {
   })
 }
 
+test('a reader that answers more than it was asked for changes nothing', async ({ page }) => {
+  await open(page)
+  const [exact, overlong] = await page.evaluate(async () => [
+    await window.harness.overlongReads('h264-aac.mkv', 0),
+    await window.harness.overlongReads('h264-aac.mkv', 1_000),
+  ])
+  expect(overlong).toEqual(exact)
+})
+
 test('an attachment comes back byte for byte', async ({ page }) => {
   await open(page)
   expect(await page.evaluate(() => window.harness.attachments('h264-aac-font.mkv'))).toEqual([
@@ -609,6 +618,18 @@ test.describe('seeking', () => {
     const result = await page.evaluate(() =>
       window.harness.cancelledReadThenEnd('h264-aac.mkv', { bufferSize: 32_768, target: 50 }))
     expect(result).toEqual({ cancelled: 'Cancelled', finished: true, error: null })
+  })
+
+  /**
+   * It left eof_reached as well, and with that set avio_seek refuses to go a short way forward. So in mpegts, where a seek
+   * reads its way to the target, one that replaced another failed as cancelled for some of the reads it could interrupt.
+   */
+  test('a seek that replaces a waiting one answers what it answers alone', async ({ page }) => {
+    await open(page)
+    const [alone, ...answers] = await page.evaluate(() =>
+      window.harness.replacedSeeks('h264-aac.ts', { bufferSize: 16_384, target: 10, next: 10.02, reads: 14 }))
+    expect(alone).toMatch(/^[0-9a-f]{64}$/)
+    expect(answers).toEqual(answers.map(() => alone))
   })
 
   /**

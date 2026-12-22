@@ -209,7 +209,11 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
       ? Promise.reject<ArrayBuffer>(new Error('Use makeThumbnailer for thumbnails during software playback'))
       : addTask(controller => remuxer.readKeyframe(wasmRead(controller), timestamp)),
     /** Takes effect on the next seek */
-    setAudioStreamIndex: (index: number) => remuxer.setAudioStreamIndex(index)
+    setAudioStreamIndex: async (index: number) => {
+      // a call made just before starts in a microtask, and is not the next one
+      await null
+      return remuxer.setAudioStreamIndex(index)
+    }
   }
 }
 
