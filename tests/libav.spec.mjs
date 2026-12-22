@@ -96,6 +96,17 @@ test.describe('remuxing', () => {
     expect(mean(lengths.slice(-6)), 'fragments stayed short outside the window').toBeGreaterThan(1.8)
   })
 
+  // on a line not much faster than the film, a fragment of ten seconds comes after what was loaded has run out
+  test('a film with few keyframes comes in fragments of at most three seconds', async ({ page }) => {
+    await open(page)
+    // keyframes at 0 and 10.01s, 20s long
+    const { videoFragments } = await page.evaluate(() => window.harness.timeline('h264-bframes-aac.mkv', { reads: 30 }))
+    const lengths = videoFragments.map((times) => Math.max(...times) - Math.min(...times))
+    expect(Math.max(...videoFragments.flat()), 'the film was not read to its end').toBeGreaterThan(19.5)
+    expect(Math.max(...lengths)).toBeLessThan(3.3)
+    expect(Math.max(...lengths), 'every fragment is as short as those at the start').toBeGreaterThan(2.5)
+  })
+
   test('MediaSource accepts the output', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.playable('h264-aac.mkv'))
@@ -788,7 +799,7 @@ test.describe('the timeline', () => {
     ]) {
       const written = await page.evaluate(
         ([name, options]) => window.harness.timeline(name, options),
-        ['h264-bframes-aac.mkv', { target, reads: 10, audioCodecs }],
+        ['h264-bframes-aac.mkv', { target, reads: 20, audioCodecs }],
       )
       expect(written.videoFragments.length, `${label}: expected length-cut fragments`).toBeGreaterThanOrEqual(6)
       for (let i = 1; i < written.videoFragments.length; i++) {

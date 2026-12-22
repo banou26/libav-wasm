@@ -364,21 +364,26 @@ public:
   AVPacket* pending_audio = nullptr;
 
   /**
-   * How far past a seek target, or the start of the file, fragments are cut on LENGTH rather than on
-   * keyframes, in seconds.
+   * How far past a seek target, or the start of the file, fragments are cut every FRAGMENT_SECONDS, in
+   * seconds. After that they end on keyframes, and none covers more than LONGEST_FRAGMENT_SECONDS.
    *
-   * Cutting everywhere costs more than it saves. Measured over 60s of continuous reading, one second
-   * fragments took 58 worker round trips and 1705ms where GOP fragments took 13 and 1489ms, so
-   * ordinary playback pays 14% for a saving only a seek collects. Outside this window the muxer goes
-   * back to a fragment per GOP, which is what playback wants.
+   * Short fragments everywhere cost more than they save. Measured over 60s of continuous reading, one
+   * second fragments took 58 worker round trips and 1705ms where GOP fragments took 13 and 1489ms.
    *
    * Wide enough to cover what a seek actually reads: the distance back to the keyframe plus the
    * runway the caller builds before it moves the playhead.
    *
-   * The start of a file waits for its first fragment just as a seek does. Over 50 Mb/s, a film with a
-   * keyframe every ten seconds had its first fragment after 2.5s, and after 0.8s cut this way.
+   * The start of a file waits for its first fragment just as a seek does. Over 50 Mb/s, a film of
+   * 7.4 Mb/s with a keyframe every ten seconds showed its first picture after 2.0s, and after 0.7s cut
+   * this way.
    */
   static constexpr double SEEK_FRAGMENT_WINDOW = 12.0;
+  /**
+   * The most one fragment covers outside that window, in seconds, however far apart the keyframes are.
+   * A caller gets nothing before a fragment is complete, so on a line not much faster than the film, ten
+   * seconds in one fragment came after what was loaded had run out, and playback stopped.
+   */
+  static constexpr double LONGEST_FRAGMENT_SECONDS = 3.0;
   /** Media time up to which the window above applies, or negative before the file is opened. */
   double cut_on_length_until = -1;
 
@@ -2465,8 +2470,7 @@ public:
        * decodable on its own, so the keyframe cannot be the packet that ends one.
        *
        * Two reasons to close. A keyframe, which is what frag_keyframe did and what playback wants,
-       * and length, but only after a seek or the start. See SEEK_FRAGMENT_WINDOW for why length cutting is
-       * not worth doing the rest of the time.
+       * and length, which is shorter after a seek or the start. See SEEK_FRAGMENT_WINDOW.
        */
       int ret = flush_pending_video(vpkt->dts);
       if (ret < 0) {
@@ -2475,8 +2479,8 @@ public:
       }
 
       const double packet_pts_seconds = vpkt->pts * av_q2d(out_time_base);
-      const bool cutting_on_length =
-        cut_on_length_until >= 0 && packet_pts_seconds < cut_on_length_until;
+      const double longest =
+        packet_pts_seconds < cut_on_length_until ? FRAGMENT_SECONDS : LONGEST_FRAGMENT_SECONDS;
       /*
        * A length cut cannot split a B-frame reorder group: if the next fragment opens with a frame
        * presented before one the previous fragment already closed over, their presentation ranges
@@ -2492,7 +2496,7 @@ public:
         (vpkt->pts != AV_NOPTS_VALUE && vpkt->pts > frag_max_pts);
       const bool close_now =
         frag_open && frag_seconds > 0 &&
-        (is_keyframe || (cutting_on_length && frag_seconds >= FRAGMENT_SECONDS && past_reorder));
+        (is_keyframe || (frag_seconds >= longest && past_reorder));
 
       if (close_now) {
         closed_pts = frag_pts;
