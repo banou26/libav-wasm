@@ -196,13 +196,13 @@ window.harness = {
    * film or to the `first` one that is not before `from`. On a worker with a `tick` every look at the clock is that many ms
    * later, so its decoder seems equally slow in every run. Before that, the sound is read until it was `refused` that often.
    */
-  async follow(name, { from, pass = 0, tick, seek, first = false, refused = 0 }) {
+  async follow(name, { from, pass = 0, tick, seek, first = false, refused = 0, ...options }) {
     const entry = new URL(DEFAULT_WORKER, location)
     const slow = tick && URL.createObjectURL(new Blob(
       [`let now = 0; performance.now = () => now += ${tick}; await import('${entry}')`], { type: 'text/javascript' },
     ))
     // a worker from a blob resolves no path against this page
-    const remuxer = await this.software(name, slow ? { workerUrl: slow, publicPath: `${location.origin}/build/` } : {})
+    const remuxer = await this.software(name, { ...options, ...slow && { workerUrl: slow, publicPath: `${location.origin}/build/` } })
     try {
       await remuxer.init()
       if (seek !== undefined) await remuxer.seek(seek)

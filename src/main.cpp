@@ -1746,6 +1746,8 @@ public:
       // the packets after one that sets up the decoder anew need it
       if (i >= queue.size() || av_packet_get_side_data(queue[i - 1].get(), AV_PKT_DATA_NEW_EXTRADATA, nullptr)) break;
       const double ahead = packet_ms(queue[i].get()) - from_ms;
+      // the pictures from a keyframe on could not be told from those before it without its time
+      if (ahead == INFINITY) continue;
       const double catching_up = pace < 1 ? behind * pace / (1 - pace) : INFINITY;
       if (ahead > 0 && (behind * pace <= LATE_MS || ahead > catching_up)) break;
       if (!(queue[i]->flags & AV_PKT_FLAG_KEY)) continue;

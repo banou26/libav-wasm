@@ -446,6 +446,23 @@ test('a decoder that catches up with the sound hands out the pictures on its way
   expect(Math.max(...times.map((time, i) => time - (times[i - 1] ?? 0))), times.join()).toBeLessThan(200)
 })
 
+test('a decoder that is too slow does not wait for a keyframe without a time', async ({ page }) => {
+  const { pictures } = await page.evaluate(async () => {
+    const film = new Uint8Array(await (await fetch('/media?name=h264-aac.ts')).arrayBuffer())
+    // the header of a picture in a transport stream may leave its time out: here that of every keyframe but the first does
+    let keyframes = 0
+    for (let at = 0; at < film.length; at += 188) {
+      const header = at + 5 + film[at + 4]
+      const starts = film[at + 1] & 0x40 && film[at + 3] & 0x20 && film[at + 4] && film[at + 5] & 0x40
+      if (starts && film[header + 3] >> 4 === 0xe && keyframes++) film[header + 7] &= 0x3f
+    }
+    const read = async (offset, size) => film.slice(offset, offset + size).buffer
+    return window.harness.follow('h264-aac.ts', { from: 4000, pass: 200, tick: 150, read })
+  })
+  const times = pictures.map(({ ptsMs }) => ptsMs)
+  expect(Math.max(...times.map((time, i) => time - (times[i - 1] ?? 0))), times.join()).toBeLessThan(500)
+})
+
 test('a decoder seems no slower for sound that is refused while the queue of the pictures is full', async ({ page }) => {
   const { pictures } = await page.evaluate(() =>
     window.harness.follow('h264-many.mkv', { from: 2000, tick: 1.2, first: true, refused: 60 }))
