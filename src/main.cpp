@@ -221,7 +221,7 @@ public:
   AVFrame* video_frame = nullptr;
   /** Pictures before this are not handed out. */
   double seek_ms = 0;
-  /** Whether the picture there is still to come, for a decoder that follows the sound, and packets were dropped for it. */
+  /** For a decoder that follows the sound: whether the picture at seek_ms is out, still to come, or to come after a jump. */
   enum { Reached, Aiming, Jumped } aim = Reached;
   /** The latest time among the video packets read since the last seek. */
   double newest_ms = -INFINITY;
@@ -1728,7 +1728,7 @@ public:
   }
 
   /**
-   * Aims at the picture that is on screen when the sound is at `from_ms`. When it would come more than LATE_MS late, the
+   * Aims at the first picture that the sound has not passed at `from_ms`. When it would come more than LATE_MS late, the
    * decoder goes on from the last keyframe the sound has passed. When that is too late as well, and the next keyframe comes
    * before the decoder has caught up, it goes on from that one, and the picture stands still until then.
    *
