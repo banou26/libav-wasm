@@ -1,38 +1,28 @@
---enable-demuxer=aa,aax,ac4,ace,acm,act,adf,adp,ads,adx,aea,afc,aix,alp,amrnb,amrwb,anm,apac,apc,apm,apng,aptx,aptx_hd
---enable-demuxer=aqtitle,argo_asf,argo_brp,argo_cvg,ast,au,avr,avs,avs2,avs3,bethsoftvid,bfi,bintext,bink,binka,bit
---enable-demuxer=bitpacked,bmv,bfstm,brstm,boa,bonk,c93,cavsvideo,cdg,cdxl,cine,codec2,codec2raw,concat,data,daud,dcstr,derf
---enable-demuxer=dfa,dfpwm,dhav,dirac,dnxhd,dsf,dsicin,dss,dv,dvbsub,dvbtxt,dxa,ea,ea_cdata,epaf,evc,ffmetadata,filmstrip
---enable-demuxer=fits,flic,fourxm,frm,fsb,fwse,g722,g723_1,g726,g726le,g729,gdv,genh,gif,gsm,gxf,h261,hca,hcom,hls,hnm,iamf
---enable-demuxer=ico,idcin,idf,iff,ifv,ilbc,image2,image2pipe,image2_alias_pix,image2_brender_pix,ingenient,ipmovie,ipu
---enable-demuxer=ircam,iss,iv8,ivr,jacosub,jv,jpegxl_anim,kux,kvag,laf,lc3,lmlm4,loas,luodat,lrc,lvf,lxf,mca,mcc,mgsts
---enable-demuxer=microdvd,mjpeg,mjpeg_2000,mlv,mm,mmf,mods,moflex,mpc,mpc8,mpjpeg,mpl2,mpsub,msf,msnwc_tcp,msp,mtaf,mtv,musx
---enable-demuxer=mv,mvi,mxg,nc,nistsphere,nsp,nsv,nuv,oma,osq,paf,pcm_alaw,pcm_mulaw,pcm_vidc,pcm_f64be,pcm_f64le,pcm_f32be
---enable-demuxer=pcm_f32le,pcm_s32be,pcm_s32le,pcm_s24be,pcm_s24le,pcm_s16be,pcm_s16le,pcm_s8,pcm_u32be,pcm_u32le,pcm_u24be
---enable-demuxer=pcm_u24le,pcm_u16be,pcm_u16le,pcm_u8,pdv,pjs,pmp,pp_bnk,pva,pvf,qcp,qoa,r3d,rcwt,realtext,redspark,rka,rl2
---enable-demuxer=roq,rpl,rsd,rso,s337m,sami,sbc,sbg,scc,scd,sdns,sdr2,sds,sdx,segafilm,ser,sga,shorten,siff,simbiosis_imx
---enable-demuxer=sln,smacker,smjpeg,smush,sol,sox,spdif,str,stl,subviewer1,subviewer,sup,svag,svs,swf,tak,tedcaptions,thp
---enable-demuxer=threedostr,tiertexseq,tmv,txd,tty,ty,usm,v210,v210x,vag,vc1t,vividas,vivo,vmd,vobsub,voc,vpk,vplayer,vqf
---enable-demuxer=vvc,w64,wady,wavarc,wc3,webm_dash_manifest,wsaud,wsd,wsvqa,wtv,wve,xa,xbin,xmd,xmv,xvag,xwma,yop
---enable-demuxer=yuv4mpegpipe,image_bmp_pipe,image_cri_pipe,image_dds_pipe,image_dpx_pipe,image_exr_pipe,image_gem_pipe
---enable-demuxer=image_gif_pipe,image_hdr_pipe,image_j2k_pipe,image_jpeg_pipe,image_jpegls_pipe,image_jpegxl_pipe
---enable-demuxer=image_pam_pipe,image_pbm_pipe,image_pcx_pipe,image_pfm_pipe,image_pgmyuv_pipe,image_pgm_pipe,image_pgx_pipe
---enable-demuxer=image_phm_pipe,image_photocd_pipe,image_pictor_pipe,image_png_pipe,image_ppm_pipe,image_psd_pipe
---enable-demuxer=image_qdraw_pipe,image_qoi_pipe,image_sgi_pipe,image_svg_pipe,image_sunrast_pipe,image_tiff_pipe
---enable-demuxer=image_vbn_pipe,image_webp_pipe,image_xbm_pipe,image_xpm_pipe,image_xwd_pipe
---enable-decoder=aac_fixed,ac3_fixed,acelp_kelvin,als,apac,aptx,aptx_hd,atrac1,atrac3,atrac3al,atrac3p,atrac3pal,atrac9
---enable-decoder=binkaudio_dct,binkaudio_rdft,bmv_audio,bonk,cook,dfpwm,dolby_e,dsd_lsbf,dsd_msbf,dsd_lsbf_planar
---enable-decoder=dsd_msbf_planar,dsicinaudio,dss_sp,dst,evrc,fastaudio,ffwavesynth,ftr,g723_1,g729,gsm,gsm_ms,hca,hcom,hdr
---enable-decoder=iac,ilbc,imc,interplay_acm,mace3,mace6,metasound,misc4,mp1float,mp2float,mp3adufloat,mp3adu,mp3on4float
---enable-decoder=mp3on4,mpc7,mpc8,msnsiren,nellymoser,on2avc,osq,paf_audio,qcelp,qdm2,qdmc,qoa,ra_144,ra_288,ralf,sbc
---enable-decoder=shorten,sipr,siren,smackaud,sonic,tak,truespeech,twinvq,vmdaudio,wavarc,ws_snd1,xma1,xma2,cbd2_dpcm
---enable-decoder=derf_dpcm,gremlin_dpcm,interplay_dpcm,roq_dpcm,sdx2_dpcm,sol_dpcm,xan_dpcm,wady_dpcm,adpcm_4xm,adpcm_adx
---enable-decoder=adpcm_afc,adpcm_agm,adpcm_aica,adpcm_argo,adpcm_ct,adpcm_dtk,adpcm_ea,adpcm_ea_maxis_xa,adpcm_ea_r1
---enable-decoder=adpcm_ea_r2,adpcm_ea_r3,adpcm_ea_xas,adpcm_g722,adpcm_g726,adpcm_g726le,adpcm_ima_acorn,adpcm_ima_amv
---enable-decoder=adpcm_ima_alp,adpcm_ima_apc,adpcm_ima_apm,adpcm_ima_cunning,adpcm_ima_dat4,adpcm_ima_dk3,adpcm_ima_dk4
---enable-decoder=adpcm_ima_ea_eacs,adpcm_ima_ea_sead,adpcm_ima_iss,adpcm_ima_moflex,adpcm_ima_mtf,adpcm_ima_oki,adpcm_ima_qt
---enable-decoder=adpcm_ima_rad,adpcm_ima_ssi,adpcm_ima_smjpeg,adpcm_ima_ws,adpcm_mtaf,adpcm_psx,adpcm_sbpro_2,adpcm_sbpro_3
---enable-decoder=adpcm_sbpro_4,adpcm_swf,adpcm_thp,adpcm_thp_le,adpcm_vima,adpcm_xa,adpcm_xmd,adpcm_yamaha,adpcm_zork
---enable-decoder=ccaption,dvbsub,dvdsub,jacosub,microdvd,mpl2,pgssub,pjs,realtext,sami,srt,stl,subviewer,subviewer1,vplayer
---enable-decoder=xsub
---enable-parser=adx,amr,avs2,avs3,bmp,cavsvideo,cook,cri,dirac,dnxhd,dolby_e,dpx,dvaudio,dvbsub,dvdsub,dvd_nav,evc,ftr
---enable-parser=g723_1,g729,gif,gsm,h261,hdr,ipu,jpeg2000,jpegxl,misc4,pnm,qoi,rv34,sbc,sipr,tak,vp3,vvc,webp,xbm,xma,xwd
+# What the Dockerfile adds to its own list: the rarer things a film or music collection holds.
+# Left out on purpose: formats of games, still pictures and raw streams, formats nothing in the file identifies (the
+# module gives FFmpeg no file name), and four sound codecs that weigh 500 KB compressed, a fifth of the module:
+# metasound, twinvq, on2avc and ralf.
+
+# recordings
+--enable-demuxer=dhav,dv,gxf,ifv,iv8,kux,luodat,lvf,lxf,mjpeg,mtv,nc,nsv,nuv,pmp,pva,sdr2,swf,ty,vivo,wtv
+
+# subtitles
+--enable-demuxer=aqtitle,dvbsub,dvbtxt,jacosub,lrc,mcc,microdvd,mpl2,mpsub,pjs,rcwt,realtext,sami,scc,stl,subviewer
+--enable-demuxer=subviewer1,sup,tedcaptions,vobsub,vplayer
+--enable-decoder=ccaption,dvbsub,dvdsub,jacosub,microdvd,mpl2,pgssub,pjs,realtext,sami,srt,stl,subviewer,subviewer1
+--enable-decoder=vplayer,xsub
+
+# music
+--enable-demuxer=aa,aea,amrnb,amrwb,au,avr,dsf,gsm,iff,mpc,mpc8,oma,pvf,qoa,shorten,sox,tak,voc,w64,wsd
+--enable-decoder=als,atrac1,atrac3,atrac3al,atrac3p,atrac3pal,cook,dsd_lsbf,dsd_lsbf_planar,dsd_msbf,dsd_msbf_planar
+--enable-decoder=dst,mp3adufloat,mp3on4float,mpc7,mpc8,qoa,ra_144,ra_288,shorten,sipr,tak
+
+# the other sounds that avi, asf, mov, mp4, 3gp, flv, swf, vivo, voc and mxf files carry
+--enable-decoder=acelp_kelvin,adpcm_ct,adpcm_g722,adpcm_g726,adpcm_g726le,adpcm_ima_dk3,adpcm_ima_dk4,adpcm_ima_oki
+--enable-decoder=adpcm_ima_qt,adpcm_sbpro_2,adpcm_sbpro_3,adpcm_sbpro_4,adpcm_swf,adpcm_yamaha,dolby_e,evrc,ftr,g723_1
+--enable-decoder=g729,gsm,gsm_ms,iac,ilbc,imc,mace3,mace6,misc4,msnsiren,nellymoser,qcelp,qdm2,qdmc,siren,truespeech
+
+# how mpegts recognises LATM sound, and wav recognises AC-3 and DTS
+--enable-demuxer=loas,spdif
+
+--enable-parser=amr,cook,dolby_e,dvaudio,dvbsub,dvdsub,ftr,g723_1,g729,gsm,misc4,rv34,sipr,tak,vp3

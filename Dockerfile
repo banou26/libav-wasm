@@ -22,7 +22,7 @@ RUN for patch in /tmp/patches/*.patch; do patch -p1 < "$patch" || exit 1; done
 # Keep compiler and linker features in sync even when comparing scalar and SIMD builds.
 ARG SIMD=-msimd128
 ARG SMALL=--enable-small
-# Preserve the full 0.8.19 input set by default. The smaller set alone is for benchmarks.
+# The rarer formats of scripts/ffmpeg-inputs.flags come on top of the lists below. FULL_INPUTS=0 is for benchmarks.
 COPY scripts/ffmpeg-inputs.flags /tmp/ffmpeg-inputs.flags
 ARG FULL_INPUTS=1
 RUN echo "$SIMD" > "${PREFIX}-simd" && \
@@ -42,7 +42,7 @@ RUN echo "$SIMD" > "${PREFIX}-simd" && \
   --disable-avdevice \
   --disable-everything \
   ${SMALL} \
-  $(if [ "$FULL_INPUTS" = 1 ]; then cat /tmp/ffmpeg-inputs.flags; fi) \
+  $(if [ "$FULL_INPUTS" = 1 ]; then grep -v '^#' /tmp/ffmpeg-inputs.flags; fi) \
   --enable-demuxer=aac,ac3,aiff,amr,ape,asf,asf_o,ass,av1,avi,caf,dts,dtshd,eac3,flac,flv,live_flv,h263,h264,hevc,ivf,m4v \
   --enable-demuxer=matroska,mlp,mov,mp3,mpegps,mpegts,mpegtsraw,mpegvideo,mxf,nut,obu,ogg,rawvideo,rm,srt,truehd,tta,vc1,wav \
   --enable-demuxer=webvtt,wv \

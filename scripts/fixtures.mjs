@@ -228,6 +228,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'h264-nellymoser.flv',
+    why: 'its sound decoder is only in ffmpeg-inputs.flags, so a build that loses that list plays it silent',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'nellymoser', '-ar', '44100', '-ac', '1'],
+  },
+  {
     name: 'h264-aac.ts',
     why: 'mpegts carries Annex-B video and ADTS audio, and mp4 takes neither as-is',
     seconds: 20,

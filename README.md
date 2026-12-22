@@ -8,8 +8,9 @@ ffmpeg 7.1 compiled to wasm with emscripten. [src/test.ts](./src/test.ts) is a w
 
 ## What it accepts
 
-The default build retains the FFmpeg 7.1 demuxers from 0.8.19, including mkv, mp4, mov, webm, avi,
-mpegts, flv, ogg, asf and 3gp. Playback depends on the **codecs** in the file.
+The containers a film or music collection holds, among them mkv, mp4, mov, webm, avi, mpegts, flv, ogg, asf
+and 3gp. The rarer ones are in [ffmpeg-inputs.flags](./scripts/ffmpeg-inputs.flags), with what is left out and why.
+Playback depends on the **codecs** in the file.
 
 | | passes through | re-encoded to aac | not playable |
 | --- | --- | --- | --- |

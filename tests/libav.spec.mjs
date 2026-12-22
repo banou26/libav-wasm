@@ -463,6 +463,7 @@ test.describe('containers', () => {
   const CASES = [
     { name: 'h264-aac.avi', video: /^avc1\./, audio: 'mp4a.40.2', why: "avi's own h264 fourcc reached the mp4 muxer" },
     { name: 'h264-aac.ts', video: /^avc1\./, audio: 'mp4a.40.2', why: 'mpegts hands over Annex-B video and ADTS audio' },
+    { name: 'h264-nellymoser.flv', video: /^avc1\./, audio: 'mp4a.40.2', why: 'the build has the rarer formats of ffmpeg-inputs.flags' },
     // exact, for the two the library works out for itself rather than copying from the file. Chrome takes
     // any syntactically valid level, so a regexp here would pass just as happily on a wrong one: 320x240
     // at 10fps is level 2.0 by the table in the vp9 spec, and svt-av1 writes seq_level_idx 0 at 8 bit.
