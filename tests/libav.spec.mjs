@@ -819,6 +819,68 @@ test.describe('the timeline', () => {
   })
 })
 
+test.describe('sound alone', () => {
+  // a caller that only listens has to get the sound of a full remux, every packet at the same time
+  for (const [label, name, options] of [
+    ['passed through', 'h264-bframes-aac.mkv'],
+    ['converted', 'h264-ac3.mkv', { audioCodecs: [] }],
+    ['behind a delayed header', 'h264-ac3.mkv', { audioCodecs: ['ac3'] }],
+    ['from an mp4', 'h264-aac.mp4'],
+    ['from a transport stream, whose clock starts later', 'h264-aac.ts'],
+  ]) {
+    test(`matches the sound of a full remux, ${label}`, async ({ page }) => {
+      await open(page)
+      for (const target of [undefined, 12]) {
+        const [full, alone] = await page.evaluate(async ([name, options]) => [
+          await window.harness.timeline(name, options),
+          await window.harness.timeline(name, { ...options, video: 'none' }),
+        ], [name, { ...options, target, reads: 100 }])
+        expect(alone.tracks).toEqual(['audio'])
+        expect(alone.video).toEqual([])
+        expect(alone.output).toMatchObject({ mimeType: 'audio/mp4', videoMimeType: '', audioMimeType: full.output.audioMimeType })
+        expect(alone.timestampOffset).toBe(full.timestampOffset)
+        expect(full.audio.length, 'not enough sound to judge').toBeGreaterThan(200)
+        expect(alone.audio.slice(0, full.audio.length)).toEqual(full.audio)
+        expect(alone.audioStart).toBe(full.audioStart)
+        // only the encoder's last packets are new: a full remux leaves them out
+        expect(alone.audio.length - full.audio.length).toBeLessThanOrEqual(3)
+      }
+    })
+  }
+
+  test('comes in short fragments first, then in long ones', async ({ page }) => {
+    await open(page)
+    const { durations } = await page.evaluate(() => window.harness.timeline('h264-aac.mkv', { reads: 100, video: 'none' }))
+    for (const duration of durations.slice(0, 10)) expect(duration).toBeCloseTo(1, 1)
+    expect(Math.max(...durations)).toBeCloseTo(10, 1)
+    // 60 s: 12 of them short, the other 48 in five
+    expect(durations.length).toBeLessThan(20)
+  })
+
+  test('needs a sound mp4 can carry or this build can decode, not such a video', async ({ page }) => {
+    await open(page)
+    const result = await page.evaluate(async () => {
+      const refused = async (task) => { try { await task(); return 'nothing was refused' } catch (error) { return error.message } }
+      const theora = await window.harness.timeline('theora-vorbis.ogv', { reads: 100, video: 'none' })
+      const film = await window.harness.software('h264-aac.mkv', { video: 'none' })
+      try {
+        await film.init()
+        return {
+          theora: { tracks: theora.tracks, packets: theora.audio.length },
+          silent: await refused(() => window.harness.timeline('mpeg2-only.mkv', { video: 'none' })),
+          keyframe: await refused(() => film.readKeyframe(6)),
+          pictures: await refused(() => film.readVideo()),
+        }
+      } finally { await film.destroy() }
+    })
+    expect(result.theora.tracks).toEqual(['audio'])
+    expect(result.theora.packets).toBeGreaterThan(100)
+    expect(result.silent).toContain('No playable audio track')
+    expect(result.keyframe).toContain('makeThumbnailer')
+    expect(result.pictures).toContain("video: 'software'")
+  })
+})
+
 test.describe('thumbnails', () => {
   test('each keyframe decodes to the frame that belongs at that timestamp', async ({ page }) => {
     await open(page)

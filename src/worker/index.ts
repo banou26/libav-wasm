@@ -153,7 +153,7 @@ export type AudioStream = {
 }
 
 export type RemuxerInstanceOptions = {
-  video: 'passthrough' | 'software'
+  video: 'passthrough' | 'software' | 'none'
   resolvedPromise: Promise<void>
   length: number
   bufferSize: number
@@ -385,7 +385,7 @@ const resolvers = {
     { publicPath, length, bufferSize, audioStreamIndex, audioCodecs, video }:
     {
       publicPath: string
-      video: 'passthrough' | 'software'
+      video: 'passthrough' | 'software' | 'none'
       length: number
       bufferSize: number
       audioStreamIndex?: number
@@ -575,7 +575,7 @@ const resolvers = {
       init: async (read: ReadFunction) => {
         applyAudioIndex()
         const initResult = await remuxer.init(readToWasmRead(read))
-        if (video !== 'software') await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata, initResult.videoInfo)
+        if (video === 'passthrough') await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata, initResult.videoInfo)
         return initResult
       },
       initThumbnail: async (read: ReadFunction) => {

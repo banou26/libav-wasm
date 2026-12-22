@@ -194,22 +194,31 @@ window.harness = {
    * Where the bytes put each sample, with the init segment's `timestampOffset` added as a SourceBuffer would: from
    * the start of the file, or from a seek to `target`, over that call and `reads` more.
    */
-  async timeline(name, { target, reads = 2, audioCodecs } = {}) {
+  async timeline(name, { target, reads = 2, audioCodecs, video } = {}) {
     const { length, read } = await sourceFor(name)
-    const remuxer = await makeRemuxer({ ...common(length, read), ...(audioCodecs ? { audioCodecs } : {}) })
+    const remuxer = await makeRemuxer({ ...common(length, read), ...(audioCodecs ? { audioCodecs } : {}), ...(video ? { video } : {}) })
     try {
       const init = await remuxer.init()
       const state = { tracks: new Map(), defaults: new Map(), editLists: 0, samples: { video: [], audio: [] }, videoFragments: [] }
       readMp4(state, init.data, target === undefined)
-      if (target !== undefined) readMp4(state, (await remuxer.seek(target)).data, true)
+      const durations = []
+      const take = (chunk) => {
+        if (!chunk.data?.byteLength) return
+        readMp4(state, chunk.data, true)
+        durations.push(chunk.duration)
+      }
+      if (target !== undefined) take(await remuxer.seek(target))
       for (let i = 0; i < reads; i++) {
         const chunk = await remuxer.read()
-        if (chunk.data?.byteLength) readMp4(state, chunk.data, true)
+        take(chunk)
         if (chunk.finished) break
       }
       const offset = init.timestampOffset ?? 0
       return {
         timestampOffset: init.timestampOffset,
+        output: init.info.output,
+        tracks: [...state.tracks.values()].map(({ kind }) => kind),
+        durations,
         editLists: state.editLists,
         video: state.samples.video.map((time) => time + offset),
         videoFragments: state.videoFragments.map((fragment) => fragment.map((time) => time + offset)),

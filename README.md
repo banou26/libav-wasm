@@ -96,6 +96,17 @@ const afterSeek = await session.seek(90) // seconds in both modes
   `setAudioStreamIndex(index)` takes effect on the next seek. A seek or `destroy()` rejects
   outstanding calls with `Cancelled`. Always await `destroy()` when done.
 
+### Sound alone
+
+`video: 'none'` drops the video and muxes the audio track alone, for a caller that only listens, such as a loudness
+scan. `init()`, `read()`, `seek()` and the subtitle events work as above, with the same times.
+
+- Left out: the video track, `output.videoMimeType`, `readVideo()` and `readKeyframe()`.
+- The video codec does not have to be playable. The file still needs a video track, because `seek()` goes by its
+  keyframes, and an audio track. Without either, `init()` rejects.
+- Fragments cover one second for the first 12 seconds after the start or a seek, then ten.
+- The whole file is still read.
+
 ### `read` gives up the buffer it returns
 
 The buffer `read` resolves with is **transferred** to the worker, not copied, so it is detached in your

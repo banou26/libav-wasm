@@ -52,8 +52,11 @@ export type MakeTransmuxerOptions = {
   length: number
   /** how much the demuxer reads ahead; defaults to 2.5 MB for a remuxer and 1 MB for a thumbnailer */
   bufferSize?: number
-  /** Default passthrough muxes video. Software decodes YUV via readVideo and muxes audio alone. */
-  video?: 'passthrough' | 'software'
+  /**
+   * Default passthrough muxes video. Software decodes YUV via readVideo and muxes audio alone. None drops the video and
+   * muxes audio alone, for a caller that only listens: no readVideo, no readKeyframe.
+   */
+  video?: 'passthrough' | 'software' | 'none'
   /** Input stream index of the audio track to mux; defaults to the first audio stream */
   audioStreamIndex?: number
   /**
@@ -191,7 +194,7 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
     worker,
     init: () => addTask((abortController) => remuxer.init(wasmRead(abortController))),
     destroy,
-    /** Content time in seconds in both passthrough and software modes. */
+    /** Content time in seconds in every mode. */
     seek: (timestamp: number) => addTask(controller => remuxer.seek(wasmRead(controller), timestamp)),
     /** In software mode, drain readVideo when backpressure is set, then retry. */
     read: () => addTask(controller => remuxer.read(wasmRead(controller)), !software),
@@ -205,8 +208,8 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
         }))
       }
     }, false),
-    readKeyframe: (timestamp: number) => software
-      ? Promise.reject<ArrayBuffer>(new Error('Use makeThumbnailer for thumbnails during software playback'))
+    readKeyframe: (timestamp: number) => software || options.video === 'none'
+      ? Promise.reject<ArrayBuffer>(new Error('Use makeThumbnailer for thumbnails unless video is passed through'))
       : addTask(controller => remuxer.readKeyframe(wasmRead(controller), timestamp)),
     /** Takes effect on the next seek */
     setAudioStreamIndex: async (index: number) => {

@@ -214,6 +214,8 @@ public:
   int audio_index = -1;
 
   bool software = false;
+  // the sound is the mp4's only track: the pictures are decoded beside it in software mode, or dropped
+  bool sound_alone = false;
   unsigned generation = 0;
   AVFrame* video_frame = nullptr;
   double seek_ms = 0;
@@ -324,6 +326,9 @@ public:
    * reads one per call, so halving this doubles the round trips. 0.5s measured no better.
    */
   static constexpr double FRAGMENT_SECONDS = 1.0;
+
+  /** The same for sound read on its own, past the first seconds after a seek: about a GOP, for as few round trips. */
+  static constexpr double SOUND_FRAGMENT_SECONDS = 10.0;
 
   /* The fragment being written. frag_custom leaves it to this class to decide where one ends. */
   bool frag_open = false;
@@ -448,7 +453,9 @@ public:
   }
 
   Remuxer(emscripten::val options) {
-    software = options["video"].as<string>() == "software";
+    const string video = options["video"].as<string>();
+    software = video == "software";
+    sound_alone = software || video == "none";
     resolved_promise = options["resolvedPromise"];
     input_length = options["length"].as<double>();
     buffer_size = options["bufferSize"].as<int>();
@@ -908,7 +915,7 @@ public:
       output_packet->stream_index = streams_list[audio_index];
       av_packet_rescale_ts(output_packet, audio_avcc->time_base, out_stream->time_base);
 
-      if (software) account_audio(output_packet);
+      if (sound_alone) account_audio(output_packet);
       response = av_interleaved_write_frame(output_format_context, output_packet);
       if (response != 0) {
           printf("Error %d while writing encoded packet: %s\n", response, av_err2str(response));
@@ -1326,7 +1333,7 @@ public:
         // one video track reaches the output: the one find_video_stream picked, and only if mp4 can carry
         // it and a browser can name it. A cover image or a second angle muxed alongside would each get
         // their own track, and MediaSource takes the first one it finds.
-        if (software || i != video_stream_index || video_mime_type.empty()) continue;
+        if (sound_alone || i != video_stream_index || video_mime_type.empty()) continue;
       }
 
       if (in_codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
@@ -1370,6 +1377,10 @@ public:
       if (video_stream_index < 0 || !open_video_decoder())
         throw runtime_error("No decodable video track");
       if (!video_frame && !(video_frame = av_frame_alloc())) throw bad_alloc();
+    } else if (sound_alone) {
+      // seeks go by the video's keyframes, whatever its codec
+      if (video_stream_index < 0) throw runtime_error("No video track to seek by");
+      if (audio_index < 0) throw runtime_error("No playable audio track");
     } else if (video_stream_index < 0 || video_mime_type.empty()) {
       throw std::runtime_error(
         "No playable video track: the file has no video stream, or its codec cannot be carried by mp4"
@@ -2025,7 +2036,7 @@ public:
     infoObj.output.formatName = output_format_context->oformat->name ? output_format_context->oformat->name : "";
     infoObj.output.mimeType   = output_format_context->oformat->mime_type ? output_format_context->oformat->mime_type : "";
     infoObj.output.duration   = 0.0;
-    if (software) {
+    if (sound_alone) {
       infoObj.output.mimeType = audio_index < 0 ? "" : "audio/mp4";
       if (audio_index < 0) infoObj.output.formatName.clear();
     } else {
@@ -2150,7 +2161,7 @@ public:
     last_dts = pkt->dts;
   }
 
-  // Audio is the only mp4 track in software mode. Count actual output samples
+  // With the sound alone in the mp4, count actual output samples
   // (including encoder delay) so fragment timing still describes muxed data.
   void account_audio(AVPacket* pkt) {
     const auto base = output_format_context->streams[pkt->stream_index]->time_base;
@@ -2163,10 +2174,15 @@ public:
     frag_seconds += pkt->duration * av_q2d(base);
   }
 
+  // playback beside software video keeps short fragments throughout, a caller that only listens needs them after a seek
+  double sound_fragment_seconds() const {
+    return software || frag_pts < cut_on_length_until ? FRAGMENT_SECONDS : SOUND_FRAGMENT_SECONDS;
+  }
+
   int flush_pending_audio(int64_t next_dts) {
     if (!pending_audio) return 0;
     set_lookahead_duration(pending_audio, next_dts);
-    if (software) account_audio(pending_audio);
+    if (sound_alone) account_audio(pending_audio);
     int ret = av_interleaved_write_frame(output_format_context, pending_audio);
     av_packet_free(&pending_audio);
     return ret;
@@ -2269,7 +2285,7 @@ public:
     uint32_t read_clamped_video_dts = 0;
 
     while (true) {
-      if (software && frag_open && frag_seconds >= FRAGMENT_SECONDS) {
+      if (sound_alone && frag_open && frag_seconds >= sound_fragment_seconds()) {
         if (av_interleaved_write_frame(output_format_context, nullptr) < 0 ||
             av_write_frame(output_format_context, nullptr) < 0)
           throw runtime_error("Could not flush audio fragment");
@@ -2323,7 +2339,7 @@ public:
             // ends by calling read(), so a seek that lands at the end finalizes the muxer, and a read
             // that follows finalizes it again.
             if (!output_finalized && (!software || audio_index >= 0)) {
-              if (software && needs_audio_transcoding) {
+              if (sound_alone && needs_audio_transcoding) {
                 auto* stream = output_format_context->streams[streams_list[audio_index]];
                 if (transcode_audio(nullptr, stream) < 0 ||
                     (audio_resampler && encode_audio(nullptr, stream) < 0) ||
