@@ -19,14 +19,16 @@ test.describe('the vite-plus toolchain is pinned as one release', () => {
   test.beforeEach(() => test.skip(test.info().project.name === 'no-jspi', 'one project is enough'))
 
   const vitePlus = lock.packages['node_modules/vite-plus']
-  const core = `npm:@voidzero-dev/vite-plus-core@${vitePlus.version}`
+  // the core counts by the vite it bundles, so only vite-plus itself says which one is its own
+  const core = vitePlus.dependencies?.vite
 
   test('the vite alias names the core of the installed vite-plus, everywhere npm reads it', () => {
     expect(manifest.devDependencies['vite-plus']).toBe(vitePlus.version)
+    expect(core).toMatch(/^npm:@voidzero-dev\/vite-plus-core@\d/)
     expect(manifest.devDependencies.vite).toBe(core)
     expect(manifest.overrides.vite).toBe(core)
-    const vites = installed(/(^|\/)node_modules\/vite$/).map(([, e]) => `${e.name}@${e.version}`)
-    expect(vites).toEqual([`@voidzero-dev/vite-plus-core@${vitePlus.version}`])
+    const vites = installed(/(^|\/)node_modules\/vite$/).map(([, e]) => `npm:${e.name}@${e.version}`)
+    expect(vites).toEqual([core])
   })
 
   test('every vite-plus package, nested copies included, is at the installed vite-plus release', () => {
