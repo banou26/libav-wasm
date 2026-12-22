@@ -1865,7 +1865,7 @@ public:
           if (ret < 0 && ret != AVERROR_EOF) throw runtime_error(ffmpegErrStr(ret));
           const double before = emscripten_get_now();
           // the newest one may be the last of the film
-          const bool late = following && pkt && packet_ms(pkt) < max(seek_ms, min(newest_ms, from_ms + before - started));
+          const bool late = following && pkt && packet_ms(pkt) + 0.001 < max(seek_ms, min(newest_ms, from_ms + before - started));
           video_decoder_avcc->skip_frame = late && !layered ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
           // A null packet at input EOF starts the drain. Keep receiving across
           // batch boundaries until the decoder itself returns EOF.
