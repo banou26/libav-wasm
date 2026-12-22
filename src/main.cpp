@@ -1847,9 +1847,6 @@ public:
     if (!software || !video_frame) throw runtime_error("readVideo requires init with video: 'software'");
     read_data_function = read_function;
     const auto base = input_format_context->streams[video_stream_index]->time_base;
-    const auto length_ms = [&](int64_t duration) {
-      return duration > 0 ? duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0;
-    };
     const bool following = from_ms > -INFINITY;
     const double started = emscripten_get_now();
     bool spent = false;
@@ -1885,7 +1882,7 @@ public:
       const auto* f = video_frame;
       double pts_ms = f->best_effort_timestamp == AV_NOPTS_VALUE
         ? next_frame_ms : content_seconds(f->best_effort_timestamp, base) * 1000;
-      double duration_ms = length_ms(f->duration);
+      double duration_ms = f->duration > 0 ? f->duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0;
       if (pts_ms >= until_ms) break;
       next_frame_ms = pts_ms + duration_ms;
       if (pts_ms + 0.001 >= seek_ms) {
