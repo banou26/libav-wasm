@@ -414,10 +414,11 @@ for (const name of ['h264-bframes-aac.mkv', 'hevc10-opengop-aac.mkv', 'mpeg2-onl
 }
 
 test('a decoder far behind the sound goes on from a keyframe, and a fast one decodes through', async ({ page }) => {
-  const [passed, next, through] = await page.evaluate(() => Promise.all([
+  const [passed, next, ...through] = await page.evaluate(() => Promise.all([
     window.harness.follow('hevc10-opengop-aac.mkv', { from: 5000, tick: 50, first: true }),
     window.harness.follow('h264-bframes-aac.mkv', { from: 3000, pass: 100, tick: 50, first: true }),
     window.harness.follow('h264-bframes-aac.mkv', { from: 3000, first: true }),
+    window.harness.follow('no-frame-rate.webm', { from: 3000, tick: 3, first: true }),
   ].map(async run => (await run).pictures[0])))
   // the last keyframe before the sound, for which 120 packets of a call each were dropped
   expect(passed.ptsMs).toBe(5000)
@@ -425,8 +426,10 @@ test('a decoder far behind the sound goes on from a keyframe, and a fast one dec
   // the next one, since the sound is there before a decoder this slow
   expect(next.ptsMs).toBe(10010)
   expect(next.call).toBeLessThan(40)
-  expect(through.ptsMs).toBeGreaterThanOrEqual(3000)
-  expect(through.ptsMs).toBeLessThan(3500)
+  for (const { ptsMs } of through) {
+    expect(ptsMs).toBeGreaterThanOrEqual(3000)
+    expect(ptsMs).toBeLessThan(3500)
+  }
 })
 
 test('a decoder behind the sound leaves out the pictures no other one needs', async ({ page }) => {

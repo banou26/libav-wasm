@@ -225,8 +225,9 @@ public:
   enum { Reached, Aiming, Jumped } aim = Reached;
   /** The latest time among the video packets read since the last seek. */
   double newest_ms = -INFINITY;
-  /** Milliseconds of work per millisecond of film, over the pictures that were late. */
-  double pace = 0;
+  /** The milliseconds of work for a late packet, and how much further in the film a packet is, on average. */
+  double cost = 0;
+  double step = 40;
   bool layered = false;
   double next_frame_ms = 0;
   double fps = 0;
@@ -342,9 +343,9 @@ public:
   static constexpr double SOUND_FRAGMENT_SECONDS = 10.0;
 
   /**
-   * How late a picture may come before the decoder looks for a keyframe to go on from. Simulated on computers that take 1.3
-   * to 3 times as long as the film lasts: with a keyframe every second, 600 ms or more showed fewer pictures, twice as late
-   * or later, and 150 ms showed no more. With one every ten seconds it made no difference.
+   * How late a picture may come before the decoder looks for a keyframe to go on from. Simulated on computers that take two
+   * and three times as long as the film lasts: with a keyframe every second, 600 ms showed fewer pictures, about twice as
+   * late, and 150 ms about as many. With one every ten seconds it made no difference.
    */
   static constexpr double LATE_MS = 300;
   /** After this much work a decoder that follows the sound hands over what it has, and hears where the sound is now. */
@@ -1700,7 +1701,11 @@ public:
       bool is_video = index == video_stream_index;
       if (!is_video && index != audio_index &&
           input_format_context->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) continue;
-      if (is_video) newest_ms = max(newest_ms, packet_ms(pkt.get()));
+      if (const double time = is_video ? packet_ms(pkt.get()) : INFINITY; time < INFINITY) {
+        // The packets of a film without a frame rate, as browsers record, all say that they last a millisecond.
+        if (newest_ms > -INFINITY) step += (max(0.0, time - newest_ms) - step) / 64;
+        newest_ms = max(newest_ms, time);
+      }
       if (is_video ? video_packets.push(pkt, video_limit) : audio_packets.push(pkt, QUEUE_BYTES)) return 0;
       blocked_packet = std::move(pkt);
       return AVERROR(ENOBUFS);
@@ -1734,6 +1739,8 @@ public:
     int ret = 0;
     while (newest_ms < from_ms && (ret = queue_packet()) >= 0);
     double behind = queue.empty() ? 0 : from_ms - packet_ms(queue.front().get());
+    // milliseconds of work for a millisecond of film
+    const double pace = cost / step;
     size_t dropped = 0;
     const bool look = aim != Jumped && behind * pace > LATE_MS;
     for (size_t i = 1; look; ++i) {
@@ -1865,14 +1872,13 @@ public:
           // the newest one may be the last of the film
           const bool late = following && pkt && packet_ms(pkt) < max(seek_ms, min(newest_ms, from_ms + before - started));
           video_decoder_avcc->skip_frame = late && !layered ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
-          const double film = pkt ? length_ms(pkt->duration) : 0;
           // A null packet at input EOF starts the drain. Keep receiving across
           // batch boundaries until the decoder itself returns EOF.
           ret = avcodec_send_packet(video_decoder_avcc, pkt);
           av_packet_free(&pkt);
           if (ret < 0) throw runtime_error("Video packet: " + ffmpegErrStr(ret));
           const double after = emscripten_get_now();
-          if (late && film > 0) pace += ((after - before) / film - pace) / 16;
+          if (late) cost += (after - before - cost) / 16;
           spent = following && after - started > BUSY_MS;
           continue;
         }

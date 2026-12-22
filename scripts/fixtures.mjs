@@ -134,6 +134,17 @@ export const FIXTURES = [
     args: ['-vf', 'noise=alls=30:allf=t', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30', '-g', '240', '-bf', '7', '-b_strategy', '0', '-sc_threshold', '0', '-x264-params', 'b-pyramid=none', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'no-frame-rate.webm',
+    why: 'as browsers record: pictures at uneven times and no frame rate, which FFmpeg reads as a millisecond for each',
+    seconds: 20,
+    dropFrameRate: true,
+    inputs: inputs(`${WIDTH}x${HEIGHT}`, 24),
+    args: [
+      '-vf', `${colourByTime},settb=1/1000,setpts='PTS+floor(random(1)*17)'`, '-fps_mode', 'passthrough', '-enc_time_base:v', '1/1000',
+      '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-auto-alt-ref', '0', '-g', '240', '-keyint_min', '240', '-pix_fmt', 'yuv420p', '-c:a', 'libopus',
+    ],
+  },
+  {
     name: 'h264-ac3.mkv',
     why: 'ac3 used to abort the whole module inside avformat_write_header',
     seconds: 30,
@@ -511,7 +522,7 @@ ${chapters.map(([title, start], index) => `  <ChapterAtom><ChapterUID>${(edition
 
 /** the spec decides the bytes, so its hash decides whether a cached fixture is still valid */
 const specHash = (fixture) =>
-  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.attachment ? [fixture.attachment] : [])])).digest('hex').slice(0, 16)
+  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.attachment ? [fixture.attachment] : [])])).digest('hex').slice(0, 16)
 
 /** an element id keeps its length marker, a size drops it */
 const vint = (bytes, at, keepMarker) => {
@@ -562,6 +573,13 @@ const renumberAac71 = async (path) => {
   }
 }
 
+/** Turns the length of a picture, which FFmpeg's muxer always writes, into padding of the same size. */
+const dropFrameRate = async (path) => {
+  const bytes = await readFile(path)
+  bytes.set([0xec, 0x86, 0, 0, 0, 0, 0, 0], bytes.indexOf(Buffer.from([0x23, 0xe3, 0x83, 0x84])))
+  await writeFile(path, bytes)
+}
+
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
   const stampPath = `${target}.spec`
@@ -608,6 +626,7 @@ const build = async (fixture) => {
     await run('mkvmerge', ['--quiet', '--output', target, '--chapters', chaptersPath, plainPath])
   }
   if (fixture.renumberAac71) await renumberAac71(target)
+  if (fixture.dropFrameRate) await dropFrameRate(target)
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }
 }
