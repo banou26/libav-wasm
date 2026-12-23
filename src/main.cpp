@@ -1822,12 +1822,17 @@ public:
   }
 
   // 0/1 when unknown. The container goes first, but Matroska without a display size reads as square pixels, which must
-  // not hide what the stream says.
+  // not hide what the stream says. For a film with a half for each eye FFmpeg makes the container's shape twice as wide or high.
   AVRational pixel_shape() {
     auto* stream = input_format_context->streams[video_stream_index];
-    auto own = stream->codecpar->sample_aspect_ratio;
-    auto guess = av_guess_sample_aspect_ratio(input_format_context, stream, nullptr);
-    return guess.num == guess.den && own.num > 0 && own.den > 0 ? own : guess;
+    auto* par = stream->codecpar;
+    auto own = par->sample_aspect_ratio;
+    auto shape = av_guess_sample_aspect_ratio(input_format_context, stream, nullptr);
+    if (av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_STEREO3D) ||
+        (shape.num == shape.den && own.num > 0 && own.den > 0)) shape = own;
+    // no film has a shape beyond these, and Chrome refuses a picture of more than 32767 pixels
+    const double ratio = av_q2d(shape);
+    return ratio >= 0.1 && ratio <= 10 ? shape : AVRational{0, 1};
   }
 
   // From the two terms of the display matrix that mirroring left to right leaves alone: av_display_rotation_get reads

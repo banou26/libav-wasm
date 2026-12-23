@@ -440,6 +440,24 @@ export const FIXTURES = [
     args: ['-vf', quarters, '-c:v', 'libx264', '-preset', 'ultrafast', '-bsf:v', 'h264_metadata=sample_aspect_ratio=48/25', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'absurd-shape.mkv',
+    why: 'Chrome refuses an mp4 whose picture would be over 32767 pixels wide, as a wrong shape in the container makes it',
+    seconds: 2,
+    // 140:1, for FFmpeg takes no pixel that is wider than the picture is high
+    inputs: inputs('240x160'),
+    args: ['-vf', quarters, '-aspect', '210:1', '-c:v', 'libx264', '-preset', 'ultrafast', '-bsf:v', 'h264_metadata=sample_aspect_ratio=1/1', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
+    name: 'side-by-side.mkv',
+    why: 'FFmpeg doubles the width of a 3D film that has a half for each eye, which a 3D screen wants as it is stored',
+    seconds: 2,
+    inputs: inputs('320x180'),
+    args: [
+      '-vf', quarters, '-aspect', '32:9', '-metadata:s:v', 'stereo_mode=left_right',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-bsf:v', 'h264_metadata=sample_aspect_ratio=1/1', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+    ],
+  },
+  {
     name: 'phone.mp4',
     why: 'a phone stores an upright film on its side, and beside it how far to turn it: here 90 degrees counterclockwise',
     seconds: 2,

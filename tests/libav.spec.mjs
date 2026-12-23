@@ -116,6 +116,16 @@ test.describe('remuxing', () => {
     })
   }
 
+  for (const [name, width, height, what] of [
+    ['absurd-shape.mkv', 240, 160, 'a shape that no film has is left out'],
+    ['side-by-side.mkv', 320, 180, 'a 3D film with a half for each eye stays as wide as it is stored'],
+  ]) {
+    test(what, async ({ page }) => {
+      await open(page)
+      expect(await page.evaluate((n) => window.harness.shown(n), name)).toEqual({ width, height, quarters: 'red lime blue yellow' })
+    })
+  }
+
   test('a film stored on its side plays upright, and says how far to turn it', async ({ page }) => {
     await open(page)
     expect(await page.evaluate(() => window.harness.shown('phone.mp4')))
@@ -979,6 +989,7 @@ test.describe('thumbnails', () => {
   for (const [name, film, width, height, quarters] of [
     ['mirrored.mp4', '4:3', 267, 200, 'red lime blue yellow'],
     ['container-shape.webm', '2.4:1 in pixels that are not square', 355, 148, 'red lime blue yellow'],
+    ['stream-shape.mkv', '2.4:1, which only the stream says', 355, 148, 'red lime blue yellow'],
     ['phone.mp4', 'upright, stored on its side', 113, 200, 'lime blue yellow red'],
   ]) {
     test(`a preview shows the whole film as it is shown (${film})`, async ({ page }) => {
