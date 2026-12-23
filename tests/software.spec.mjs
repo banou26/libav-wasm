@@ -143,6 +143,18 @@ test('a thumbnail probe identifies MPEG-4 Part 2 without opening a muxer', async
   expect(result).toMatchObject({ videoMimeType: '', videoInfo: { codec: 'mpeg4', width: 320, height: 240 } })
 })
 
+test('a picture has none of the columns that the film cuts off at its left', async ({ page }) => {
+  const picture = await page.evaluate(async () => {
+    const film = await window.harness.software('hi10-cut.mkv')
+    try {
+      const { videoInfo } = await film.init()
+      const { frames: [{ width, height, y }] } = await film.readVideo({ maxFrames: 1 })
+      return { said: videoInfo.width, width, height, first: new Uint16Array(y.buffer, y.byteOffset, 1)[0] }
+    } finally { await film.destroy() }
+  })
+  expect(picture).toEqual({ said: 294, width: 294, height: 240, first: expect.closeTo(64, -1) })
+})
+
 test('the pictures say when their shape changes', async ({ page }) => {
   const shapes = await page.evaluate(async () => {
     const film = await window.harness.software('two-shapes.ts')

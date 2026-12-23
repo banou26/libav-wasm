@@ -2154,6 +2154,8 @@ public:
     if (!video_decoder_avcc) return false;
 
     video_decoder_avcc->thread_count = 1;
+    // or what a film cuts off at the left is shown, up to the next address FFmpeg would like a row to start at
+    video_decoder_avcc->flags |= AV_CODEC_FLAG_UNALIGNED;
     video_decoder_avcc->pkt_timebase = video_stream->time_base;
     if (avcodec_parameters_to_context(video_decoder_avcc, video_stream->codecpar) < 0
         || avcodec_open2(video_decoder_avcc, video_decoder_avc, nullptr) < 0) {

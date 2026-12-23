@@ -136,6 +136,17 @@ export const FIXTURES = [
     ],
   },
   {
+    name: 'hi10-cut.mkv',
+    why: 'white columns that the film cuts off at its left, too few to begin the rows at an address FFmpeg likes',
+    seconds: 1,
+    inputs: inputs(),
+    maps: ['-map', '0:v'],
+    args: [
+      '-vf', "format=yuv420p10le,geq=lum='if(lt(X,26),940,64)':cb=512:cr=512",
+      '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p10le', '-x264-params', 'crop-rect=26,0,0,0',
+    ],
+  },
+  {
     name: 'mpeg4-dual.mkv',
     why: 'a non-MSE video track and two distinct audio paths for switching on seek',
     seconds: 6,
