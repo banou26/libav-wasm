@@ -10,6 +10,7 @@
 #include <map>
 #include <deque>
 #include <memory>
+#include <string_view>
 
 extern "C" {
   #include <libavformat/avio.h>
@@ -70,6 +71,32 @@ static inline const char* audio_passthrough_name(AVCodecID codec_id) {
   }
 }
 
+/** What an AudioSpecificConfig (ISO/IEC 14496-3 1.6.2.1) says. With SBR the rate is half of what comes out of the decoder. */
+struct AacConfig {
+  int type = 0, rate = 0, channels = -1;
+
+  AacConfig() = default;
+  AacConfig(const uint8_t* data, int size) {
+    if (!data || size < 2) return;
+    static constexpr int RATES[16] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
+    uint64_t bits = 0;
+    for (int i = 0; i < 8; i++) bits = (bits << 8) | (i < size ? data[i] : 0);
+    int at = 0;
+    const auto read = [&](int count) {
+      const uint64_t value = (bits >> (64 - at - count)) & ((1ull << count) - 1);
+      at += count;
+      return int(value);
+    };
+    if ((type = read(5)) == 31) type = 32 + read(6);
+    const int index = read(4);
+    rate = index == 15 ? read(24) : RATES[index];
+    if (at + 4 <= size * 8) channels = read(4);
+  }
+
+  /** Whether a frame is 1024 samples: in LC and its relatives, with or without SBR, but not in the later types. */
+  bool classic() const { return rate > 0 && (type <= 5 || type == 29); }
+};
+
 /**
  * Whether an aac track's channelConfiguration (AudioSpecificConfig, ISO/IEC 14496-3 1.6.2.1) is one Chromium's mp4
  * parser has no layout for: 0, which names the layout in a program config element, or 8 and up. Chromium refuses
@@ -79,24 +106,22 @@ static inline const char* audio_passthrough_name(AVCodecID codec_id) {
  * source, 11 for 6.1(back) and 12 for 7.1. Measured 2026-11-05 on Chrome 156 and Firefox 157.
  */
 static bool chrome_refuses_aac_layout(const AVCodecParameters* par) {
-  if (par->codec_id != AV_CODEC_ID_AAC || !par->extradata || par->extradata_size < 2) return false;
-  const int size = std::min(par->extradata_size, 8);
-  uint64_t bits = 0;
-  for (int i = 0; i < 8; i++) bits = (bits << 8) | (i < size ? par->extradata[i] : 0);
-  int at = 0;
-  const auto read = [&](int count) {
-    const uint64_t value = (bits >> (64 - at - count)) & ((1ull << count) - 1);
-    at += count;
-    return value;
-  };
-  if (read(5) == 31) read(6);
-  if (read(4) == 15) read(24);
-  if (at + 4 > size * 8) return false;
-  const uint64_t config = read(4);
-  return config == 0 || config >= 8;
+  const int channels = AacConfig(par->extradata, par->extradata_size).channels;
+  return par->codec_id == AV_CODEC_ID_AAC && (channels == 0 || channels >= 8);
 }
 
-
+/** A frame of silence for each channelConfiguration from 1 to 7, at any rate, as FFmpeg's encoder writes it (bitexact). */
+static constexpr string_view SILENT_AAC[] = {
+  "\x01\x18\x20\x07"sv,
+  "\x21\x10\x04\x60\x8c\x1c"sv,
+  "\x01\x18\x20\x01\x08\x80\x23\x04\x60\xe0"sv,
+  "\x01\x18\x20\x01\x08\x80\x23\x04\x60\x03\x18\x20\x07"sv,
+  "\x01\x18\x20\x01\x08\x80\x23\x04\x60\x23\x10\x04\x60\x8c\x1c"sv,
+  "\x01\x18\x20\x01\x08\x80\x23\x04\x60\x23\x10\x04\x60\x8c\x0c\x23\x00\x00\xe0"sv,
+  "\x01\x18\x20\x01\x08\x80\x23\x04\x60\x23\x10\x04\x60\x8c\x04\xa2\x00\x8c\x11\x81\x84\x60\x00\x1c"sv,
+};
+/** 20 ms of it for mono and stereo. */
+static constexpr string_view SILENT_OPUS = "\xf8\xff\xfe"sv;
 
 typedef struct MediaInfo {
   std::string formatName;
@@ -389,6 +414,22 @@ public:
   std::deque<QueuedVideo> unset_video_dts;
   std::deque<QueuedVideo> ready_video;
   AVPacket* pending_audio = nullptr;
+
+  /**
+   * Chrome plays sound by its length, whatever the times of its packets say, and the encoder counts the same way. So where
+   * some is missing, what comes after it would be early, and silence takes its place, from this many seconds on. Less is left
+   * alone: after a seek the decoder of WMA leaves out a frame, which lasts 64 ms at 32 kHz.
+   */
+  static constexpr double SHORTEST_HOLE = 0.07;
+  /** A clock that jumps further ahead is that of another recording, joined to this one. The sound goes on without a break. */
+  static constexpr double LONGEST_HOLE = 600;
+  /** What follows a hole waits until this many seconds of sound agree that it is one. A packet with a wrong time is none. */
+  static constexpr double HOLE_PROOF = 1;
+  std::deque<Packet> waiting_audio;
+  /** Where the sound written so far ends by its length, in seconds of the content. INFINITY before the first of it. */
+  double audio_end = INFINITY;
+  /** What the init segment says about copied AAC. */
+  AacConfig header_aac;
 
   /**
    * How far past a seek target, or the start of the file, fragments are cut every FRAGMENT_SECONDS, in
@@ -1019,9 +1060,12 @@ public:
         return -1;
     }
     av_frame_free(&converted);
-
     // AAC accepts one short final frame. Keep the tail when flushing the resampler.
-    while (av_audio_fifo_size(audio_fifo) >= (input_frame ? aac_frame_size : 1)) {
+    return encode_fifo(out_stream, input_frame ? aac_frame_size : 1);
+  }
+
+  int encode_fifo(AVStream *out_stream, int least) {
+    while (av_audio_fifo_size(audio_fifo) >= least) {
         const int samples = min(av_audio_fifo_size(audio_fifo), aac_frame_size);
         // the encoder keeps a reference to frames it has been sent, so reusing this one without asking
         // for a private copy would rewrite audio that has not been encoded yet
@@ -1042,6 +1086,12 @@ public:
     }
 
     return 0;
+  }
+
+  // where the sound handed to the encoder ends, with what the resampler and the fifo still hold
+  double encoded_seconds() const {
+    return double(next_audio_pts + av_audio_fifo_size(audio_fifo)) / audio_avcc->sample_rate
+      + (audio_resampler ? swr_get_delay(audio_resampler, 1000000) / 1e6 : 0);
   }
 
   int transcode_audio(AVPacket *input_packet, AVStream *out_stream) {
@@ -1503,10 +1553,10 @@ public:
   }
 
   // aac_adtstoasc emits exactly one packet for every packet it is given, so this stays a substitution
-  bool filter_audio_packet() {
+  bool filter_audio_packet(AVPacket* pkt) {
     if (!audio_bsf) return true;
-    if (av_bsf_send_packet(audio_bsf, packet) < 0) return false;
-    return av_bsf_receive_packet(audio_bsf, packet) == 0;
+    if (av_bsf_send_packet(audio_bsf, pkt) < 0) return false;
+    return av_bsf_receive_packet(audio_bsf, pkt) == 0;
   }
 
   // A text track (SubRip, WebVTT, mov_text, plain text) has no ASS header and carries plain or HTML-tagged
@@ -1555,6 +1605,10 @@ public:
     if (prepare_decoder() < 0 || prepare_audio_encoder() < 0)
       throw runtime_error("Could not prepare audio transcoder");
     prepare_audio_bitstream_filter(skip);
+    if (!skip && audio_index >= 0) {
+      const auto* par = output_format_context->streams[streams_list[audio_index]]->codecpar;
+      header_aac = AacConfig(par->extradata, par->extradata_size);
+    }
     write_header();
   }
 
@@ -1617,6 +1671,8 @@ public:
     pending_video.reset();
     clear_video_queues();
     av_packet_free(&pending_audio);
+    waiting_audio.clear();
+    audio_end = INFINITY;
     frag_closed = false;
     closed_pts = 0;
     closed_pos = 0;
@@ -2282,13 +2338,7 @@ public:
     }
   }
 
-  static void clamp_monotonic_dts(
-    AVPacket* pkt,
-    int64_t& last_dts,
-    uint32_t& read_clamps,
-    uint32_t& total_clamps,
-    const char* kind
-  ) {
+  static void clamp_monotonic_dts(AVPacket* pkt, int64_t& last_dts, uint32_t& total_clamps, const char* kind) {
     if (pkt->dts == AV_NOPTS_VALUE) return;
     if (last_dts != AV_NOPTS_VALUE && pkt->dts <= last_dts) {
       const int64_t original_dts = pkt->dts;
@@ -2297,7 +2347,6 @@ public:
       if (pkt->pts != AV_NOPTS_VALUE && pkt->pts < pkt->dts) {
         pkt->pts = pkt->dts;
       }
-      read_clamps++;
       total_clamps++;
       if (total_clamps == 1) {
         printf("WARN: clamped non-monotonic %s DTS (%lld -> %lld)\n", kind, (long long)original_dts, (long long)pkt->dts);
@@ -2331,6 +2380,103 @@ public:
     int ret = av_interleaved_write_frame(output_format_context, pending_audio);
     av_packet_free(&pending_audio);
     return ret;
+  }
+
+  // copied sound goes out once the time of the next packet says how long it lasts
+  void copy_audio(AVPacket* pkt) {
+    clamp_monotonic_dts(pkt, last_audio_dts, total_clamped_audio_dts, "audio");
+    if (int ret = flush_pending_audio(pkt->dts); ret < 0) {
+      printf("ERROR: could not write interleaved frame | %s \n", av_err2str(ret));
+    }
+    pending_audio = pkt;
+  }
+
+  /** Silence in the form of the copied sound. Empty where this module can write none: FLAC, AC-3 and E-AC-3. */
+  struct Silence { string_view frame; double seconds = 0; };
+  Silence copied_silence() const {
+    const auto* par = input_format_context->streams[audio_index]->codecpar;
+    if (par->codec_id == AV_CODEC_ID_AAC && header_aac.classic() && header_aac.channels > 0 && header_aac.channels <= 7)
+      return { SILENT_AAC[header_aac.channels - 1], 1024.0 / header_aac.rate };
+    if (par->codec_id == AV_CODEC_ID_OPUS && par->ch_layout.nb_channels <= 2) return { SILENT_OPUS, 0.02 };
+    return {};
+  }
+
+  int write_silence(double seconds, AVStream* out_stream) {
+    if (needs_audio_transcoding) {
+      for (int64_t left = llround(seconds * audio_avcc->sample_rate); left > 0; left -= aac_frame_size) {
+        const int samples = min<int64_t>(left, aac_frame_size);
+        if (av_frame_make_writable(audio_output_frame) < 0) return -1;
+        av_samples_set_silence(audio_output_frame->data, 0, samples, audio_avcc->ch_layout.nb_channels, audio_avcc->sample_fmt);
+        if (av_audio_fifo_write(audio_fifo, (void**)audio_output_frame->data, samples) < samples
+            || encode_fifo(out_stream, aac_frame_size) < 0) return -1;
+      }
+      return 0;
+    }
+    const Silence silence = copied_silence();
+    const int count = lround(seconds / silence.seconds);
+    for (int i = 0; i < count; i++) {
+      AVPacket* pkt = av_packet_alloc();
+      if (!pkt || av_new_packet(pkt, silence.frame.size()) < 0) {
+        av_packet_free(&pkt);
+        return -1;
+      }
+      memcpy(pkt->data, silence.frame.data(), silence.frame.size());
+      pkt->stream_index = out_stream->index;
+      pkt->flags = AV_PKT_FLAG_KEY;
+      pkt->pts = pkt->dts = llround((audio_end + seconds * i / count) / av_q2d(out_stream->time_base));
+      copy_audio(pkt);
+    }
+    audio_end += count * silence.seconds;
+    return 0;
+  }
+
+  double audio_time(const AVPacket* pkt) const {
+    return pkt->pts == AV_NOPTS_VALUE ? NAN : pkt->pts * av_q2d(input_format_context->streams[audio_index]->time_base);
+  }
+
+  double audio_length(const AVPacket* pkt) const {
+    const auto* stream = input_format_context->streams[audio_index];
+    // Matroska rounds to milliseconds, which would add up to a hole within seconds
+    if (!needs_audio_transcoding && stream->codecpar->codec_id == AV_CODEC_ID_AAC) return copied_silence().seconds;
+    return pkt->duration * av_q2d(stream->time_base);
+  }
+
+  /** The seconds of silence that belong in front of the first packet that waits, or 0: the least that any of them is late. */
+  double hole_in_audio() const {
+    // AVI stores no times. FFmpeg works them out, wrongly for old films that state a constant rate for an MP3 without one.
+    if (!strcmp(input_format_context->iformat->name, "avi")) return 0;
+    if (!needs_audio_transcoding && copied_silence().frame.empty()) return 0;
+    double hole = INFINITY, end = audio_end;
+    for (const auto& pkt : waiting_audio) {
+      hole = min(hole, audio_time(pkt.get()) - end);
+      end += audio_length(pkt.get());
+    }
+    return hole > SHORTEST_HOLE && hole < LONGEST_HOLE ? hole : 0;
+  }
+
+  void write_audio(bool at_end = false) {
+    while (!waiting_audio.empty()) {
+      AVStream* out_stream = output_format_context->streams[streams_list[audio_index]];
+      if (const double hole = hole_in_audio()) {
+        const double waited = audio_time(waiting_audio.back().get()) - audio_time(waiting_audio.front().get());
+        if (waited < HOLE_PROOF && !at_end) return;
+        if (write_silence(hole, out_stream) < 0) printf("ERROR: could not write silence\n");
+      }
+      AVPacket* pkt = waiting_audio.front().release();
+      waiting_audio.pop_front();
+      if (needs_audio_transcoding) {
+        if (transcode_audio(pkt, out_stream) < 0) printf("ERROR: could not transcode audio\n");
+        if (audio_pts_initialized) audio_end = encoded_seconds();
+      } else if (!filter_audio_packet(pkt)) {
+        printf("ERROR: could not filter audio packet\n");
+      } else {
+        audio_end = (audio_end == INFINITY ? audio_time(pkt) : audio_end) + audio_length(pkt);
+        av_packet_rescale_ts(pkt, input_format_context->streams[audio_index]->time_base, out_stream->time_base);
+        copy_audio(pkt);
+        continue;
+      }
+      av_packet_free(&pkt);
+    }
   }
 
   static int64_t estimate_video_dts_step(const QueuedVideo& item) {
@@ -2426,8 +2572,8 @@ public:
 
     bool finished = false;
     bool backpressure = false;
-    uint32_t read_clamped_audio_dts = 0;
-    uint32_t read_clamped_video_dts = 0;
+    const uint32_t clamped_audio_dts = total_clamped_audio_dts;
+    const uint32_t clamped_video_dts = total_clamped_video_dts;
 
     while (true) {
       if (sound_alone && frag_open && frag_seconds >= sound_fragment_seconds()) {
@@ -2484,6 +2630,7 @@ public:
             // ends by calling read(), so a seek that lands at the end finalizes the muxer, and a read
             // that follows finalizes it again.
             if (!output_finalized && (!software || audio_index >= 0)) {
+              write_audio(true);
               if (sound_alone && needs_audio_transcoding) {
                 auto* stream = output_format_context->streams[streams_list[audio_index]];
                 if (transcode_audio(nullptr, stream) < 0 ||
@@ -2558,26 +2705,9 @@ public:
         packet->stream_index = streams_list[packet->stream_index];
 
         if (in_stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
-          if (needs_audio_transcoding && needs_transcoding_to_aac(in_stream->codecpar)) {
-            if (transcode_audio(packet, out_stream) < 0) {
-              printf("ERROR: could not transcode audio\n");
-            }
-          } else if (!filter_audio_packet()) {
-            printf("ERROR: could not filter audio packet\n");
-          } else {
-            av_packet_rescale_ts(packet, in_stream->time_base, out_stream->time_base);
-
-            clamp_monotonic_dts(packet, last_audio_dts, read_clamped_audio_dts, total_clamped_audio_dts, "audio");
-
-            if ((ret = flush_pending_audio(packet->dts)) < 0) {
-              printf("ERROR: could not write interleaved frame | %s \n", av_err2str(ret));
-            }
-            pending_audio = packet;
-            packet = nullptr;
-            continue;
-          }
-          av_packet_unref(packet);
-          av_packet_free(&packet);
+          waiting_audio.emplace_back(packet);
+          packet = nullptr;
+          write_audio();
           continue;
         }
 
@@ -2616,7 +2746,7 @@ public:
       const AVRational out_time_base = video_item.out_time_base;
       bool is_keyframe = vpkt->flags & AV_PKT_FLAG_KEY;
 
-      clamp_monotonic_dts(vpkt, last_video_dts, read_clamped_video_dts, total_clamped_video_dts, "video");
+      clamp_monotonic_dts(vpkt, last_video_dts, total_clamped_video_dts, "video");
 
       if (vpkt->pts == AV_NOPTS_VALUE && vpkt->dts != AV_NOPTS_VALUE) {
         vpkt->pts = vpkt->dts;
@@ -2700,8 +2830,8 @@ public:
     result.finished = finished;
     result.backpressure = backpressure;
     result.generation = generation;
-    result.clamped_audio_dts = read_clamped_audio_dts;
-    result.clamped_video_dts = read_clamped_video_dts;
+    result.clamped_audio_dts = total_clamped_audio_dts - clamped_audio_dts;
+    result.clamped_video_dts = total_clamped_video_dts - clamped_video_dts;
 
     read_data_function = val::undefined();
     return result;

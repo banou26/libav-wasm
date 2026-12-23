@@ -282,6 +282,27 @@ window.harness = {
     } finally { await remuxer.destroy() }
   },
 
+  /** How long the sound of a film is by its samples, which is how Chrome plays it, and where 0.1 s or more of it is silent. */
+  async heard(name) {
+    const { length, read } = await sourceFor(name)
+    const remuxer = await makeRemuxer(common(length, read))
+    try {
+      const pieces = [(await remuxer.init()).data]
+      for (let finished = false; !finished;) {
+        const chunk = await remuxer.read()
+        pieces.push(chunk.data)
+        finished = chunk.finished
+      }
+      const sound = await new OfflineAudioContext(1, 1, 48_000).decodeAudioData(await new Blob(pieces).arrayBuffer())
+      const samples = sound.getChannelData(0)
+      const loud = Array.from(samples.keys()).filter((i) => Math.abs(samples[i]) > 0.001)
+      return {
+        seconds: sound.duration,
+        silence: loud.flatMap((at, i) => at - loud[i - 1] >= 4_800 ? [[loud[i - 1] / 48_000, at / 48_000]] : []),
+      }
+    } finally { await remuxer.destroy() }
+  },
+
   async remux(name, { workerUrl, audioCodecs } = {}) {
     const { length, read } = await sourceFor(name)
     const remuxer = await makeRemuxer({

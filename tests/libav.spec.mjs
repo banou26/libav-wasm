@@ -876,6 +876,20 @@ test.describe('a download that is not finished', () => {
   }
 })
 
+// passed through, converted, and passed through again
+for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv']) {
+  test(`missing sound is silent, and what comes after it keeps its time (${name})`, async ({ page }) => {
+    await open(page)
+    expect(await page.evaluate((name) => window.harness.heard(name), name))
+      .toEqual({ seconds: expect.closeTo(10, 0), silence: [[expect.closeTo(4, 1), expect.closeTo(6, 1)]] })
+  })
+}
+
+test('sound whose clock runs ahead for a moment gets no silence', async ({ page }) => {
+  await open(page)
+  expect(await page.evaluate(() => window.harness.heard('stalled-times.mkv'))).toEqual({ seconds: expect.closeTo(10, 0), silence: [] })
+})
+
 test.describe('sound alone', () => {
   // a caller that only listens has to get the sound of a full remux, every packet at the same time
   for (const [label, name, options] of [

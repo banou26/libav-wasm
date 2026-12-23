@@ -357,6 +357,20 @@ export const FIXTURES = [
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', ...options],
   })),
+  ...[['hole-aac.mkv', 'aac'], ['hole-mp3.mkv', 'libmp3lame'], ['hole-opus.mkv', 'libopus']].map(([name, encoder]) => ({
+    name,
+    why: 'the sound from 4 to 6 s is missing, as after a bad reception, and what comes after it came 2 s early',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', encoder, '-bsf:a', "noise=drop='between(pts*tb,4,6)'"],
+  })),
+  {
+    name: 'stalled-times.mkv',
+    why: 'the clock of a live recording runs 0.4 s ahead of the sound at 5 s and is back with it at 5.5 s, and no sound is missing',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-bsf:a', "setts=ts='TS+between(TS*TB,5,5.5)*(5.5-TS*TB)*0.8/TB'"],
+  },
   {
     name: 'hevc-aac.ts',
     why: 'the hevc profile_tier_level has to be read out of an Annex-B SPS, emulation prevention and all',

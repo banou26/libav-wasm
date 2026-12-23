@@ -28,7 +28,9 @@ own, at load and after every seek, with no edit list: the 10 s keeps a B-frame s
 audio track's priming, which come before 0, from being negative, and `init()` hands back the `timestampOffset` that
 takes it off again.
 
-A film that was cut off, as an unfinished download is, plays to its last whole picture.
+A film that was cut off, as an unfinished download is, plays to its last whole picture. Where sound is missing, for up to
+ten minutes, there is silence, so what comes after it keeps its time. FLAC, AC-3 and E-AC-3 that pass through are left as
+they are.
 
 ## Usage
 
