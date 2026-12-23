@@ -531,9 +531,11 @@ test('a seek back hands out no picture that was decoded before it', async ({ pag
 
 // a Flash film whose sound starts before its picture, and a raw stream, which has no times
 for (const [name, count] of [['flash.flv', 60], ['raw.264', 30]]) {
-  test(`a film that refuses a jump to its start plays from its first picture (${name})`, async ({ page }) => {
-    const times = await page.evaluate(async name => (await window.harness.follow(name, {})).pictures.map(({ ptsMs }) => ptsMs), name)
-    expect(times).toEqual(Array.from({ length: count }, (_, i) => i * 100))
+  test(`a film that refuses a jump to its start plays from its first picture, and does so again (${name})`, async ({ page }) => {
+    const runs = await page.evaluate(name => Promise.all([{}, { seek: 0 }].map(async options =>
+      (await window.harness.follow(name, options)).pictures.map(({ ptsMs }) => ptsMs))), name)
+    const times = Array.from({ length: count }, (_, i) => i * 100)
+    expect(runs).toEqual([times, times])
   })
 }
 

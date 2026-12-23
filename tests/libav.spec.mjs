@@ -644,6 +644,15 @@ test.describe('seeking', () => {
     expect(new Set(steps.map(s => s.pts)).size, 'every seek landed in the same place').toBe(steps.length)
   })
 
+  test('a jump to the start begins with the first keyframe, also where others are stored before their time', async ({ page }) => {
+    await open(page)
+    const { video } = await page.evaluate(() => window.harness.timeline('hevc-aac.ts', { target: 0, reads: 1 }))
+    expect(video[0]).toBeCloseTo(0, 2)
+    const { shots: [shot] } = await page.evaluate(() => window.harness.thumbnails('hevc-aac.ts', [0]))
+    // half of it is blue 2 s later
+    expect(shot.b).toBeLessThan(10)
+  })
+
   /**
    * The same target, twice, must answer the same.
    *

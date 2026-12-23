@@ -1329,8 +1329,9 @@ public:
   // The clock of a transport stream starts again after 26.5 hours, and a recording over that moment starts below 0. B-pictures
   // are stored before their time, hence the second.
   int seek_to_start() {
-    const int64_t start = start_time_offset < 0 ? start_time_offset - AV_TIME_BASE : 0;
-    const auto base = input_format_context->streams[video_stream_index]->time_base;
+    const auto* stream = input_format_context->streams[video_stream_index];
+    const int64_t start = start_time_offset > 0 || stream->pts_wrap_bits != 33 ? 0 : start_time_offset - AV_TIME_BASE;
+    const auto base = stream->time_base;
     const int ret = av_seek_frame(input_format_context, video_stream_index, av_rescale_q(start, AV_TIME_BASE_Q, base), AVSEEK_FLAG_BACKWARD);
     // FLV refuses a time before its first picture, and a raw stream has none
     return ret < 0 ? av_seek_frame(input_format_context, -1, 0, AVSEEK_FLAG_BYTE) : ret;
@@ -1723,7 +1724,7 @@ public:
       video_stream->time_base
     );
 
-    if (av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD) < 0) {
+    if ((timestamp <= 0 ? seek_to_start() : av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD)) < 0) {
       return false;
     }
 
@@ -2994,8 +2995,9 @@ public:
     // avio_seek refuses to go a short way forward, so a seek that replaced another one failed as cancelled.
     input_format_context->pb->error = 0;
     input_format_context->pb->eof_reached = 0;
-    int ret = software ? seek_video(seek_target, video_stream->time_base)
-                       : av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD);
+    int ret = timestamp <= 0 ? seek_to_start()
+      : software ? seek_video(seek_target, video_stream->time_base)
+      : av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) {
       printf("ERROR: av_seek_frame: %s\n", ffmpegErrStr(ret).c_str());
       ReadResult cancelled_result;
