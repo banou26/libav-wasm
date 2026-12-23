@@ -906,6 +906,13 @@ for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv']) {
   })
 }
 
+test('a long stretch of missing sound comes in parts', async ({ page }) => {
+  await open(page)
+  const { durations, audio } = await page.evaluate(() => window.harness.timeline('long-hole.mkv', { video: 'none', reads: 100 }))
+  expect(Math.max(...durations)).toBeLessThan(15)
+  expect(audio.at(-1)).toBeCloseTo(50, 0)
+})
+
 test('sound that changes its layout on the way is heard to the end', async ({ page }) => {
   await open(page)
   expect(await page.evaluate(() => window.harness.heard('news-film-news.ts'))).toEqual({ seconds: expect.closeTo(12, 0), silence: [] })

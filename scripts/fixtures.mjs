@@ -402,6 +402,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'libopus', '-frame_duration', '2.5', '-application', 'lowdelay'],
   },
   {
+    name: 'long-hole.mkv',
+    why: 'the sound from 5 to 45 s is missing, and the worker answers nothing else while it encodes that much silence',
+    seconds: 50,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame', '-bsf:a', "noise=drop='between(pts*tb,5,45)'"],
+  },
+  {
     name: 'two-layouts.mkv',
     why: 'the second track has another layout and rate than the init segment, which stays that of the first',
     seconds: 10,

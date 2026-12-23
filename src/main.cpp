@@ -2468,6 +2468,7 @@ public:
         if (av_audio_fifo_write(audio_fifo, (void**)audio_output_frame->data, samples) < samples
             || encode_fifo(out_stream, aac_frame_size) < 0) return -1;
       }
+      audio_end = encoded_seconds();
       return 0;
     }
     const Silence silence = copied_silence();
@@ -2521,7 +2522,10 @@ public:
       if (const double hole = hole_in_audio()) {
         const double waited = audio_time(waiting_audio.back().get()) - audio_time(waiting_audio.front().get());
         if (waited < HOLE_PROOF && !at_end) return;
-        if (write_silence(hole, out_stream) < 0) printf("ERROR: could not write silence\n");
+        // the worker answers nothing while it encodes, so a long hole is filled a second at a time, with each packet after it
+        const double part = needs_audio_transcoding && hole > 2 && !at_end ? 1 : hole;
+        if (write_silence(part, out_stream) < 0) printf("ERROR: could not write silence\n");
+        else if (part < hole) return;
       }
       AVPacket* pkt = waiting_audio.front().release();
       waiting_audio.pop_front();
