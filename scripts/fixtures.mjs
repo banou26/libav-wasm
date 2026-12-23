@@ -372,6 +372,14 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-bsf:a', "setts=ts='TS+between(TS*TB,5,5.5)*(5.5-TS*TB)*0.8/TB'"],
   },
   {
+    name: 'damaged.avi',
+    why: 'the picture at 2 s is noise, which the decoder refuses, and so are those from 4.5 to 40 s, as in a download with a hole',
+    seconds: 42,
+    inputs: inputs(),
+    maps: ['-map', '0:v'],
+    args: ['-filter:v', colourByTime, '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-bsf:v', "noise=amount='eq(n,20)+between(n,45,400)'"],
+  },
+  {
     name: 'hevc-aac.ts',
     why: 'the hevc profile_tier_level has to be read out of an Annex-B SPS, emulation prevention and all',
     seconds: 20,

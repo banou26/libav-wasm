@@ -559,3 +559,17 @@ test('a damaged film ends with its error for a decoder that follows the sound to
   expect(plain).toMatch(/memory/i)
   expect(following).toBe(plain)
 })
+
+test('a damaged picture is left out, and the film goes on after it', async ({ page }) => {
+  const runs = await page.evaluate(() => Promise.all([{}, { from: 0, pass: 100 }].map(async options =>
+    (await window.harness.follow('damaged.avi', options)).pictures.map(({ ptsMs }) => ptsMs))))
+  const good = Array.from({ length: 420 }, (_, i) => i * 100).filter(ms => ms !== 2_000 && (ms < 4_500 || ms > 40_000))
+  expect(runs).toEqual([good, good])
+})
+
+test('a film that cannot be decoded ends with its error', async ({ page }) => {
+  const errors = await page.evaluate(() => Promise.all([['damaged.avi', { seek: 5 }], ['av1-opus.webm', {}]].map(([name, options]) =>
+    window.harness.follow(name, options).then(() => 'played', error => error.message))))
+  // 350 damaged pictures before the first good one, and a codec that this build has no decoder for
+  expect(errors).toEqual([expect.stringContaining('Invalid data'), expect.stringContaining('not implemented')])
+})

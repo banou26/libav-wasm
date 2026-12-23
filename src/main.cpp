@@ -376,6 +376,11 @@ public:
   static constexpr double LATE_MS = 300;
   /** After this much work a decoder that follows the sound hands over what it has, and hears where the sound is now. */
   static constexpr double BUSY_MS = 40;
+  /**
+   * How many packets the decoder may still refuse until the film counts as one that it cannot decode. They may only be
+   * damaged, or wait for the next keyframe, and that is what all of them do once there was a picture.
+   */
+  int refusals_left = 300;
 
   /* The fragment being written. frag_custom leaves it to this class to decide where one ends. */
   bool frag_open = false;
@@ -1951,13 +1956,18 @@ public:
           // batch boundaries until the decoder itself returns EOF.
           ret = avcodec_send_packet(video_decoder_avcc, pkt);
           av_packet_free(&pkt);
-          if (ret < 0) throw runtime_error("Video packet: " + ffmpegErrStr(ret));
           const double after = emscripten_get_now();
-          if (late) cost += (after - before - cost) / 16;
+          if (late && ret >= 0) cost += (after - before - cost) / 16;
           spent = following && after - started > BUSY_MS;
+          if (ret >= 0) continue;
+        }
+        if (ret < 0) {
+          // FFmpeg's own decoder of AV1 needs a graphics card, so such a film fails at once
+          if (--refusals_left < 0 || video_decoder_avc->id == AV_CODEC_ID_AV1) throw runtime_error("Video packet: " + ffmpegErrStr(ret));
+          ret = 0;
           continue;
         }
-        if (ret < 0) throw runtime_error("Video frame: " + ffmpegErrStr(ret));
+        refusals_left = INT_MAX;
       }
       const auto* f = video_frame;
       double pts_ms = f->best_effort_timestamp == AV_NOPTS_VALUE
