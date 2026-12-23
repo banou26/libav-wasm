@@ -149,9 +149,18 @@ for EOF: the file would truncate silently at that offset. The first time a read 
 the end of the file, the library says so on the console.
 
 `makeThumbnailer` opens the same file with no muxer, no encoder and no stream map, for `readKeyframe(t)`
-alone. Use it rather than a remuxer: `readKeyframe` seeks backward on the input, which an output muxer
-cannot follow, and a thumbnailer has no muxer to damage. The PNG is upright and in the shape the film is
-shown in, as large as fits 355 by 200 pixels.
+and `readLines(from, to)`. Use it rather than a remuxer: `readKeyframe` seeks backward on the input, which an
+output muxer cannot follow, and a thumbnailer has no muxer to damage. The PNG is upright and in the shape the film
+is shown in, as large as fits 355 by 200 pixels.
+
+`seek()` goes to a keyframe, so a subtitle line that began before it and is still on there is not among the lines
+that follow. `readLines(from, to)` of a thumbnailer reads those that began in the seconds before.
+
+### Which tracks to start with
+
+`init()` lists the tracks, `audioStreams` and the `header` events of `subtitles`, each with its `language`, `title`
+and `flags`: `default`, `forced`, `original`, `commentary`, `description` and `hearingImpaired`, as the file marks it.
+`audioStreamIndex` says which sound plays: the track asked for, else the first one marked as default, else the first.
 
 ## Building
 

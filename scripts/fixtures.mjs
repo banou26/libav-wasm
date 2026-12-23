@@ -301,6 +301,18 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'marked-tracks.mkv',
+    why: 'two sounds and two tracks of lines, each marked as something else, and a line that is on at the keyframe at 8 s',
+    seconds: 20,
+    inputs: inputs(),
+    maps: ['-map', '0:v', '-map', '1:a', '-map', '1:a', '-map', '2:s'],
+    args: [
+      ...encode(FPS * 8), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+      '-disposition:a:0', 'comment', '-disposition:a:1', 'default+original', '-disposition:s:0', 'forced', '-disposition:s:1', 'default+hearing_impaired',
+    ],
+    subtitles: 'srt',
+  },
+  {
     name: 'h264-aac-srt.mkv',
     why: 'a SubRip track has no ASS header and plain text lines, so the player dropped every line of it',
     seconds: 30,

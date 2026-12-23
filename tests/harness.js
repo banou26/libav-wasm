@@ -361,6 +361,37 @@ window.harness = {
     } finally { await remuxer.destroy() }
   },
 
+  /** what each track is marked as, and which of the sounds plays */
+  async tracks(name) {
+    const { length, read } = await sourceFor(name)
+    const remuxer = await makeRemuxer(common(length, read))
+    try {
+      const { audioStreams, audioStreamIndex, subtitles } = await remuxer.init()
+      const marks = ({ flags }) => Object.keys(flags).filter((flag) => flags[flag]).sort()
+      return {
+        sounds: audioStreams.map(marks),
+        lines: subtitles.map(marks),
+        plays: audioStreams.findIndex(({ streamIndex }) => streamIndex === audioStreamIndex),
+      }
+    } finally { await remuxer.destroy() }
+  },
+
+  /** the lines that come with a jump to `time`, those a thumbnailer reads from `from` up to `to`, and the second its next picture is of */
+  async linesAround(name, time, from, to) {
+    const { length, read } = await sourceFor(name)
+    const lines = (subtitles) => subtitles.map(({ streamIndex, content, start, end }) => [streamIndex, content.split(',').at(-1), start, end])
+    const remuxer = await makeRemuxer(common(length, read))
+    const thumbnailer = await makeThumbnailer(common(length, read))
+    try {
+      await remuxer.init()
+      const { subtitles } = await remuxer.seek(time)
+      await thumbnailer.init()
+      const before = await thumbnailer.readLines(from, to)
+      const { r } = await centrePixel(await thumbnailer.readKeyframe(to))
+      return { after: lines(subtitles), before: lines(before), red: r }
+    } finally { await Promise.all([remuxer.destroy(), thumbnailer.destroy()]) }
+  },
+
   /** where a file is read from to open it and play its first fragment */
   async openReads(name, bufferSize) {
     const { length, read } = await sourceFor(name)

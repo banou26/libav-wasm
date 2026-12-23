@@ -160,6 +160,7 @@ typedef struct SubtitleFragment {
   std::string data;
   std::string language;
   std::string title;
+  int disposition = 0;
   long start;
   long end;
 } SubtitleFragment;
@@ -168,6 +169,7 @@ typedef struct AudioStream {
   int streamIndex;
   std::string language;
   std::string title;
+  int disposition;
 } AudioStream;
 
 typedef struct Index {
@@ -188,6 +190,7 @@ typedef struct InitResult {
   std::vector<Attachment> attachments;
   std::vector<SubtitleFragment> subtitles;
   std::vector<AudioStream> audio_streams;
+  int audio_stream_index;
   IOInfo info;
   std::vector<Index> indexes;
   std::vector<Chapter> chapters;
@@ -1157,30 +1160,34 @@ public:
     return 0;
   }
 
-  // Returns the requested audioStreamIndex when valid, else the first audio stream.
+  // Returns the requested audioStreamIndex when valid, else the audio stream to start with.
   int collect_audio_streams() {
     audio_streams.clear();
     audio_index = -1;
     int first_audio = -1;
     int first_usable = -1;
+    int first_default = -1;
     bool selected_valid = false;
     for (int i = 0; i < input_format_context->nb_streams; i++) {
       AVStream* in_stream = input_format_context->streams[i];
       if (in_stream->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
       if (first_audio < 0) first_audio = i;
-      if (first_usable < 0 && output_accepts_audio(in_stream->codecpar)) first_usable = i;
+      const bool usable = output_accepts_audio(in_stream->codecpar);
+      if (first_usable < 0 && usable) first_usable = i;
+      if (first_default < 0 && usable && (in_stream->disposition & AV_DISPOSITION_DEFAULT)) first_default = i;
       if (i == selected_audio_index) selected_valid = true;
       AudioStream audio_stream;
       audio_stream.streamIndex = i;
       if (auto lang = av_dict_get(in_stream->metadata, "language", NULL, 0)) audio_stream.language = lang->value;
       if (auto title = av_dict_get(in_stream->metadata, "title", NULL, 0)) audio_stream.title = title->value;
+      audio_stream.disposition = in_stream->disposition;
       audio_streams.push_back(audio_stream);
     }
-    // Default to the first track that can actually reach the output rather than simply the first track. A
-    // file whose first track is a codec this build has no decoder for would otherwise play silent, while a
-    // perfectly usable second track sat next to it. An explicit choice is still honoured as made.
+    // Default to the first track that the file marks as its default, else to its first, of those that can actually
+    // reach the output. A file whose first track is a codec this build has no decoder for would otherwise play silent,
+    // while a perfectly usable second track sat next to it. An explicit choice is still honoured as made.
     if (selected_valid) return selected_audio_index;
-    return first_usable >= 0 ? first_usable : first_audio;
+    return first_default >= 0 ? first_default : first_usable >= 0 ? first_usable : first_audio;
   }
 
   void init_input() {
@@ -1410,6 +1417,7 @@ public:
         if (lang) subtitle_fragment.language = lang->value;
         AVDictionaryEntry* title = av_dict_get(in_stream->metadata, "title", NULL, 0);
         if (title) subtitle_fragment.title = title->value;
+        subtitle_fragment.disposition = in_stream->disposition;
         std::string subtitle_data;
         if (AVCodecContext* text = text_subtitle_decoder(i)) {
           subtitle_data.assign((char*)text->subtitle_header, text->subtitle_header_size);
@@ -1607,6 +1615,38 @@ public:
     }
     text_subtitle_decoders[stream_index] = avcc;
     return avcc;
+  }
+
+  // from the clock of the input to one that is at 0 where the content starts
+  void to_content_time(AVPacket* packet) {
+    const int64_t offset = offset_in(input_format_context->streams[packet->stream_index]->time_base);
+    if (packet->pts != AV_NOPTS_VALUE) packet->pts -= offset;
+    if (packet->dts != AV_NOPTS_VALUE) packet->dts -= offset;
+  }
+
+  // the lines of a packet of a subtitle track, for the caller
+  void collect_lines(AVPacket* packet) {
+    const AVRational time_base = input_format_context->streams[packet->stream_index]->time_base;
+    SubtitleFragment line;
+    line.streamIndex = packet->stream_index;
+    line.isHeader = false;
+    line.start = av_rescale_q(packet->pts, time_base, { 1, 1000 });
+    line.end   = line.start + av_rescale_q(packet->duration, time_base, { 1, 1000 });
+    AVCodecContext* text = text_subtitle_decoder(packet->stream_index);
+    if (!text) {
+      line.data.assign((char*)packet->data, packet->size);
+      subtitles.push_back(line);
+      return;
+    }
+    AVSubtitle decoded;
+    int got = 0;
+    if (avcodec_decode_subtitle2(text, &decoded, &got, packet) < 0 || !got) return;
+    for (unsigned r = 0; r < decoded.num_rects; r++) {
+      if (!decoded.rects[r]->ass) continue;
+      line.data = decoded.rects[r]->ass;
+      subtitles.push_back(line);
+    }
+    avsubtitle_free(&decoded);
   }
 
   void destroy_text_subtitle_decoders() {
@@ -2253,6 +2293,35 @@ public:
     return result;
   }
 
+  // The subtitle lines from the keyframe at or before `from` up to `to`, in seconds, of an instance that only makes thumbnails.
+  ReadResult read_lines(emscripten::val read_function, double from, double to) {
+    resolved_promise.await();
+    read_data_function = read_function;
+    subtitles.clear();
+    // a call that was cancelled left both set
+    input_format_context->pb->error = 0;
+    input_format_context->pb->eof_reached = 0;
+
+    const AVRational base = input_format_context->streams[video_stream_index]->time_base;
+    const int64_t end = av_rescale_q(to * AV_TIME_BASE, AV_TIME_BASE_Q, base);
+    const int64_t target = offset_in(base) + av_rescale_q(from * AV_TIME_BASE, AV_TIME_BASE_Q, base);
+    AVPacket* line = av_packet_alloc();
+    int ret = av_seek_frame(input_format_context, video_stream_index, target, AVSEEK_FLAG_BACKWARD);
+    while (ret >= 0 && (ret = av_read_frame(input_format_context, line)) >= 0) {
+      to_content_time(line);
+      if (line->stream_index == video_stream_index && line->dts != AV_NOPTS_VALUE && line->dts >= end) break;
+      if (input_format_context->streams[line->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) collect_lines(line);
+      av_packet_unref(line);
+    }
+    av_packet_free(&line);
+
+    ReadResult result;
+    result.subtitles = subtitles;
+    result.cancelled = ret == AVERROR_EXIT;
+    read_data_function = val::undefined();
+    return result;
+  }
+
   InitResult init(emscripten::val read_function) {
     read_data_function = read_function;
 
@@ -2301,6 +2370,7 @@ public:
     result.attachments = attachments;
     result.subtitles = subtitles;
     result.audio_streams = audio_streams;
+    result.audio_stream_index = audio_index;
     result.info = infoObj;
     result.timestamp_offset = -OUTPUT_TS_OFFSET_SECONDS;
 
@@ -2735,35 +2805,10 @@ public:
         }
 
         AVStream* in_stream  = input_format_context->streams[packet->stream_index];
-
-        if (const int64_t offset = offset_in(in_stream->time_base)) {
-          if (packet->pts != AV_NOPTS_VALUE) packet->pts -= offset;
-          if (packet->dts != AV_NOPTS_VALUE) packet->dts -= offset;
-        }
+        to_content_time(packet);
 
         if (in_stream->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
-          SubtitleFragment subtitle_fragment;
-          subtitle_fragment.streamIndex = packet->stream_index;
-          subtitle_fragment.isHeader = false;
-          subtitle_fragment.start = av_rescale_q(packet->pts, in_stream->time_base, { 1, 1000 });
-          subtitle_fragment.end   = subtitle_fragment.start + av_rescale_q(packet->duration, in_stream->time_base, { 1, 1000 });
-          if (AVCodecContext* text = text_subtitle_decoder(packet->stream_index)) {
-            AVSubtitle decoded;
-            int got = 0;
-            if (avcodec_decode_subtitle2(text, &decoded, &got, packet) >= 0 && got) {
-              for (unsigned r = 0; r < decoded.num_rects; r++) {
-                if (!decoded.rects[r]->ass) continue;
-                subtitle_fragment.data = decoded.rects[r]->ass;
-                subtitles.push_back(subtitle_fragment);
-              }
-              avsubtitle_free(&decoded);
-            }
-          } else {
-            std::string subtitle_data;
-            subtitle_data.assign((char*)packet->data, packet->size);
-            subtitle_fragment.data = subtitle_data;
-            subtitles.push_back(subtitle_fragment);
-          }
+          collect_lines(packet);
           av_packet_free(&packet);
           continue;
         }
@@ -3153,13 +3198,15 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     .field("data",        &SubtitleFragment::data)
     .field("language",    &SubtitleFragment::language)
     .field("title",       &SubtitleFragment::title)
+    .field("disposition", &SubtitleFragment::disposition)
     .field("start",       &SubtitleFragment::start)
     .field("end",         &SubtitleFragment::end);
 
   emscripten::value_object<AudioStream>("AudioStream")
     .field("streamIndex", &AudioStream::streamIndex)
     .field("language",    &AudioStream::language)
-    .field("title",       &AudioStream::title);
+    .field("title",       &AudioStream::title)
+    .field("disposition", &AudioStream::disposition);
 
   emscripten::value_object<Chapter>("Chapter")
     .field("index",  &Chapter::index)
@@ -3190,6 +3237,7 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     .field("attachments", &InitResult::attachments)
     .field("subtitles",   &InitResult::subtitles)
     .field("audioStreams", &InitResult::audio_streams)
+    .field("audioStreamIndex", &InitResult::audio_stream_index)
     .field("chapters",    &InitResult::chapters)
     .field("indexes",     &InitResult::indexes)
     .field("info",        &InitResult::info)
@@ -3240,6 +3288,7 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     .function("seek",    &Remuxer::seek SUSPENDS)
     .function("destroy", &Remuxer::destroy)
     .function("initThumbnail", &Remuxer::init_thumbnail SUSPENDS)
+    .function("readLines", &Remuxer::read_lines SUSPENDS)
     .function("readKeyframe", &Remuxer::read_keyframe SUSPENDS)
     .function("decodeKeyframe", &Remuxer::decode_keyframe SUSPENDS)
     .function("setAudioStreamIndex", &Remuxer::set_audio_stream_index);

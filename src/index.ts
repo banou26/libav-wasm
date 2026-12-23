@@ -264,6 +264,11 @@ export const makeThumbnailer = async (options: MakeTransmuxerOptions) => {
      * as large as fits 355 by 200 pixels.
      */
     readKeyframe: (timestamp: number) => addTask((abortController) => remuxer.readKeyframe(wasmRead(abortController), timestamp)),
+    /**
+     * The subtitle lines of all tracks that begin between `from`, or the keyframe before it, and `to`, in seconds. A film that is played from a
+     * keyframe on never reads the line that began before it and is still on there.
+     */
+    readLines: (from: number, to: number) => addTask((abortController) => remuxer.readLines(wasmRead(abortController), from, to)),
     destroy
   }
 }

@@ -203,6 +203,28 @@ test.describe('remuxing', () => {
     }
   })
 
+  test('the marks of the tracks come along, and the sound that is marked as the default plays', async ({ page }) => {
+    await open(page)
+    expect(await page.evaluate(() => window.harness.tracks('marked-tracks.mkv'))).toEqual({
+      sounds: [['commentary'], ['default', 'original']],
+      lines: [['forced'], ['default', 'hearingImpaired']],
+      plays: 1,
+    })
+    // a transport stream has no such marks
+    expect(await page.evaluate(() => window.harness.tracks('h264-aac.ts'))).toEqual({ sounds: [[]], lines: [], plays: 0 })
+  })
+
+  test('the line that began before the keyframe of a jump can be read, and the pictures go on after that', async ({ page }) => {
+    await open(page)
+    const { after, before, red } = await page.evaluate(() => window.harness.linesAround('marked-tracks.mkv', 9, 0, 8))
+    expect(after).toEqual([])
+    expect(before).toEqual([
+      [3, 'first line', 1000, 5000], [4, 'first line', 1000, 5000],
+      [3, 'second line', 6000, 10000], [4, 'second line', 6000, 10000],
+    ])
+    expect(secondFromRed(red)).toBe(8)
+  })
+
   /**
    * Audio is transcoded only because a browser will not take the codec, so the browser is asked.
    *

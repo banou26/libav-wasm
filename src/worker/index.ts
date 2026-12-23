@@ -70,6 +70,19 @@ type FrameInfo = Omit<DecodedVideoFrame, 'y' | 'u' | 'v' | 'yStride' | 'uStride'
 type FrameBuffers = Omit<DecodedVideoFrame, 'y' | 'u' | 'v'> & { y: ArrayBuffer, u: ArrayBuffer, v: ArrayBuffer }
 type EmitFrame = (info: FrameInfo, y: number, u: number, v: number, ys: number, us: number, vs: number) => boolean
 
+// AV_DISPOSITION_* of FFmpeg, and the two it has for a description
+const FLAGS = { default: 0x1, original: 0x4, commentary: 0x8, forced: 0x40, hearingImpaired: 0x80, description: 0x20100 }
+
+/**
+ * What the file marks a track as. It can mark several as `default`, the track to start with, or none. A `forced` one has only the lines that a
+ * viewer needs who understands the sound, such as signs, and a `description` tells what there is to see. Many files say such things in the title
+ * alone, and many formats have no marks.
+ */
+export type TrackFlags = Record<keyof typeof FLAGS, boolean>
+
+const flagsOf = (disposition: number) =>
+  Object.fromEntries(Object.entries(FLAGS).map(([name, bits]) => [name, (disposition & bits) !== 0])) as TrackFlags
+
 export type RemuxerInstanceSubtitleFragment =
   | {
     isHeader: boolean
@@ -78,6 +91,7 @@ export type RemuxerInstanceSubtitleFragment =
     format: string[]
     language: string
     title: string
+    disposition: number
     start: number
     end: number
   }
@@ -90,6 +104,7 @@ export type SubtitleFragment =
     format: string[]
     language: string
     title: string
+    flags: TrackFlags
   }
   | {
     type: 'dialogue'
@@ -158,11 +173,14 @@ export type Attachment = {
   data: ArrayBuffer
 }
 
-export type AudioStream = {
+type RemuxerInstanceAudioStream = {
   streamIndex: number
   language: string
   title: string
+  disposition: number
 }
+
+export type AudioStream = Omit<RemuxerInstanceAudioStream, 'disposition'> & { flags: TrackFlags }
 
 export type RemuxerInstanceOptions = {
   video: 'passthrough' | 'software' | 'none'
@@ -205,7 +223,8 @@ export interface RemuxerInstance {
     data: Uint8Array
     attachments: WASMVector<RemuxerInstanceAttachment>
     subtitles: WASMVector<RemuxerInstanceSubtitleFragment>
-    audioStreams: WASMVector<AudioStream>
+    audioStreams: WASMVector<RemuxerInstanceAudioStream>
+    audioStreamIndex: number
     indexes: WASMVector<Index>
     chapters: WASMVector<Chapter>
     info: {
@@ -234,6 +253,7 @@ export interface RemuxerInstance {
   seek: (read: WASMReadFunction, timestamp: number) => Promise<WasmChunk>
   read: (read: WASMReadFunction) => Promise<WasmChunk>
   initThumbnail: (read: WASMReadFunction) => Promise<ThumbnailInitResult>
+  readLines: (read: WASMReadFunction, from: number, to: number) => Promise<WasmChunk>
   readKeyframe: (read: WASMReadFunction, timestamp: number) => Promise<ThumbnailReadResult>
   decodeKeyframe: (read: WASMReadFunction, timestamp: number, width: number, height: number) => Promise<ThumbnailDecodeResult>
   setAudioStreamIndex: (index: number) => void
@@ -248,11 +268,17 @@ export type Remuxer = {
     videoExtradata: ArrayBuffer
     indexes: Index[]
   }>
+  readLines: (read: WASMReadFunction, from: number, to: number) => Promise<SubtitleFragment[]>
   init: (read: WASMReadFunction) => Promise<{
     data: ArrayBuffer
     attachments: Attachment[]
     subtitles: SubtitleFragment[]
     audioStreams: AudioStream[]
+    /**
+     * The track that plays, -1 for none: the one asked for, else the first that the file marks as its default, else its first. One whose codec
+     * this build cannot turn into sound is passed over.
+     */
+    audioStreamIndex: number
     info: {
       input: {
         audioMimeType: string
@@ -345,7 +371,7 @@ const copyChunk = ({ data, subtitles, ...chunk }: WasmChunk) => {
   return {
     ...chunk,
     data: transfer(new Uint8Array(data).buffer),
-    subtitles: vectorToArray(subtitles).map(({ isHeader, data, ...subtitle }) => {
+    subtitles: vectorToArray(subtitles).map(({ isHeader, data, disposition, ...subtitle }) => {
       if (isHeader) throw new Error('Subtitle type is header')
       return { ...subtitle, type: 'dialogue', content: data }
     }),
@@ -439,6 +465,7 @@ const resolvers = {
         videoExtradata: new Uint8Array(vectorToArray(result.videoExtradata)).buffer,
         indexes: vectorToArray(result.indexes).map(({ index, timestamp, pos }) => ({ index, timestamp, pos })),
       })),
+      readLines: (read, from, to) => _remuxer.readLines(read, from, to).then((lines: WasmChunk) => copyChunk(lines).subtitles),
       init: (read) => _remuxer.init(read).then((
         { data, videoExtradata, attachments, subtitles, audioStreams, indexes, chapters, ...result }
       ) => ({
@@ -450,12 +477,13 @@ const resolvers = {
           mimetype,
           data: transfer(module.HEAPU8.slice(ptr, ptr + size).buffer),
         })),
-        subtitles: vectorToArray(subtitles).map(({ isHeader, data, ...subtitle }) => ({
+        subtitles: vectorToArray(subtitles).map(({ isHeader, data, disposition, ...subtitle }) => ({
           ...subtitle,
           type: isHeader ? 'header' : 'dialogue',
           content: data,
+          flags: flagsOf(disposition),
         })),
-        audioStreams: vectorToArray(audioStreams),
+        audioStreams: vectorToArray(audioStreams).map(({ disposition, ...stream }) => ({ ...stream, flags: flagsOf(disposition) })),
         indexes: vectorToArray(indexes),
         chapters: vectorToArray(chapters),
       })),
@@ -613,6 +641,7 @@ const resolvers = {
         await chooseDecoder(initResult.videoMimeType, initResult.videoExtradata, initResult.videoInfo)
         return initResult
       },
+      readLines: (read: ReadFunction, from: number, to: number) => remuxer.readLines(readToWasmRead(read), from, to),
       seek: (read: ReadFunction, timestamp: number) => {
         applyAudioIndex()
         return remuxer.seek(readToWasmRead(read), timestamp)
