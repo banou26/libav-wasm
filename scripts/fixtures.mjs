@@ -63,6 +63,60 @@ const pqBands = [
 const quarters = "geq=r='255*lt(X,W/2)':g='255*mod(gte(X,W/2)+gte(Y,H/2),2)':b='255*gte(X,W/2)*gte(Y,H/2)'"
 
 /**
+ * H.264 whose pictures are two fields each, as television has them and x264 cannot write: 32x32, 25 a second, a keyframe every
+ * 2 s, and every second one needed by no other. Its blocks are stored as they are (I_PCM), so each field is one gray.
+ */
+const fieldCodedH264 = (seconds) => {
+  const unit = (header, write) => {
+    let bits = ''
+    write({
+      u: (value, length = 1) => { bits += value.toString(2).padStart(length, '0') },
+      ue: (value) => { const code = (value + 1).toString(2); bits += code.padStart(2 * code.length - 1, '0') },
+      block: (gray) => { bits = bits.padEnd(Math.ceil(bits.length / 8) * 8, '0') + gray.toString(2).padStart(8, '0').repeat(256) + '10000000'.repeat(128) },
+    })
+    bits += '1'
+    const bytes = [0, 0, 0, 1, header]
+    for (let at = 0, zeros = 0; at < bits.length; at += 8) {
+      const byte = parseInt(bits.slice(at, at + 8).padEnd(8, '0'), 2)
+      if (zeros === 2 && byte <= 3) { bytes.push(3); zeros = 0 }
+      zeros = byte ? 0 : zeros + 1
+      bytes.push(byte)
+    }
+    return Buffer.from(bytes)
+  }
+  const units = []
+  for (let picture = 0; picture < seconds * 25; picture++) {
+    const inGroup = picture % 50
+    if (!inGroup) {
+      units.push(
+        // main profile, 8 bits for the number and the order of a picture, one reference, two blocks by one pair of rows, fields
+        unit(0x67, ({ u, ue }) => { u(77, 8); u(0, 8); u(30, 8); ue(0); ue(4); ue(0); ue(4); ue(1); u(0); ue(1); ue(0); u(0); u(0); u(1); u(0); u(0) }),
+        // no arithmetic coding, one reference at most, no weights, and slices that say whether they are deblocked
+        unit(0x68, ({ u, ue }) => { ue(0); ue(0); u(0); u(0); ue(0); ue(0); ue(0); u(0); u(0, 2); ue(0); ue(0); ue(0); u(1); u(0); u(0) }),
+      )
+    }
+    for (const bottom of [0, 1]) {
+      const key = !inGroup && !bottom, needed = inGroup % 2 === 0
+      units.push(unit((needed ? 0x60 : 0) | (key ? 5 : 1), ({ u, ue, block }) => {
+        ue(0); ue(key ? 7 : 5); ue(0); u(Math.ceil(inGroup / 2), 8); u(1); u(bottom)
+        if (key) ue(picture / 50 % 2)
+        u(2 * inGroup + bottom, 8)
+        // the default references, as they are
+        if (!key) u(0, 2)
+        if (needed) u(0, key ? 2 : 1)
+        ue(0); ue(1)
+        for (let i = 0; i < 2; i++) {
+          if (!key) ue(0)
+          ue(key ? 25 : 30)
+          block(bottom ? 235 - picture % 100 : 16 + picture % 100)
+        }
+      }))
+    }
+  }
+  return Buffer.concat(units)
+}
+
+/**
  * Each entry names the bug it exists to catch. `strict` is for encoders ffmpeg marks experimental.
  */
 export const FIXTURES = [
@@ -132,6 +186,16 @@ export const FIXTURES = [
     seconds: 5,
     inputs: inputs('640x360', 24),
     args: ['-vf', 'noise=alls=30:allf=t', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30', '-g', '240', '-bf', '7', '-b_strategy', '0', '-sc_threshold', '0', '-x264-params', 'b-pyramid=none', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
+    name: 'h264-fields.ts',
+    why: 'a field of a picture is a packet of its own, and a decoder that gets only one of a pair spoils the next one too',
+    seconds: 10,
+    stream: fieldCodedH264,
+    timePairs: true,
+    inputs: ['-f', 'h264', '-framerate', '25'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'copy', '-bsf:v', 'setts=ts=N/(50*TB):duration=1/(50*TB)'],
   },
   {
     name: 'h264-many.mkv',
@@ -542,7 +606,7 @@ ${chapters.map(([title, start], index) => `  <ChapterAtom><ChapterUID>${(edition
 
 /** the spec decides the bytes, so its hash decides whether a cached fixture is still valid */
 const specHash = (fixture) =>
-  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.layerHevc ? ['layerHevc'] : []), ...(fixture.attachment ? [fixture.attachment] : [])])).digest('hex').slice(0, 16)
+  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.layerHevc ? ['layerHevc'] : []), ...(fixture.stream ? [String(fixture.stream)] : []), ...(fixture.timePairs ? ['timePairs'] : []), ...(fixture.attachment ? [fixture.attachment] : [])])).digest('hex').slice(0, 16)
 
 /** an element id keeps its length marker, a size drops it */
 const vint = (bytes, at, keepMarker) => {
@@ -624,6 +688,17 @@ const layerHevc = async (path) => {
   await writeFile(path, bytes)
 }
 
+/** Leaves the time of every second picture out of its header, as a transport stream does that keeps both fields together. */
+const timePairs = async (path) => {
+  const bytes = await readFile(path)
+  let fields = 0
+  for (let at = 0; at < bytes.length; at += 188) {
+    const header = at + 4 + (bytes[at + 3] & 0x20 ? bytes[at + 4] + 1 : 0)
+    if (bytes[at + 1] & 0x40 && bytes.readUInt32BE(header) === 0x1e0 && fields++ % 2) bytes[header + 7] &= 0x3f
+  }
+  await writeFile(path, bytes)
+}
+
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
   const stampPath = `${target}.spec`
@@ -635,6 +710,12 @@ const build = async (fixture) => {
   const args = ['-hide_banner', '-loglevel', 'error', '-y', ...fixture.inputs]
   const maps = fixture.maps ? [...fixture.maps] : ['-map', '0:v', '-map', '1:a']
   const extra = []
+
+  if (fixture.stream) {
+    const streamPath = `${target}.stream`
+    await writeFile(streamPath, fixture.stream(fixture.seconds))
+    args.push('-i', streamPath)
+  }
 
   if (fixture.subtitles) {
     const subPath = join(FIXTURE_DIR, `${fixture.name}.srt`)
@@ -672,6 +753,7 @@ const build = async (fixture) => {
   if (fixture.renumberAac71) await renumberAac71(target)
   if (fixture.dropFrameRate) await dropFrameRate(target)
   if (fixture.layerHevc) await layerHevc(target)
+  if (fixture.timePairs) await timePairs(target)
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }
 }

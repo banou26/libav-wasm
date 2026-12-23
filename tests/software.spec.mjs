@@ -413,6 +413,21 @@ for (const name of ['h264-bframes-aac.mkv', 'hevc10-opengop-aac.mkv', 'mpeg2-onl
   })
 }
 
+test('the pictures of H.264 that is coded in fields are whole, for a slow decoder and after a seek', async ({ page }) => {
+  const [whole, slow, paused, playing] = await page.evaluate(() => Promise.all([
+    {}, { from: 0, pass: 120, tick: 9 }, { seek: 5, from: -1e9 }, { seek: 5, from: 5000, pass: 40, tick: 9 },
+  ].map(async options => (await window.harness.follow('h264-fields.ts', options)).pictures)))
+  const bytes = new Map(whole.map(({ ptsMs, sha256 }) => [ptsMs, sha256]))
+  expect(new Set(bytes.values()).size).toBeGreaterThan(90)
+  for (const [name, pictures] of Object.entries({ slow, paused, playing })) {
+    expect(pictures.length, name).toBeGreaterThan(40)
+    expect(pictures.filter(({ ptsMs, sha256 }) => bytes.get(ptsMs) !== sha256).map(({ ptsMs }) => ptsMs), name).toEqual([])
+    const times = pictures.map(({ ptsMs }) => ptsMs)
+    expect(times, name).toEqual([...new Set(times)].sort((a, b) => a - b))
+  }
+  expect(paused[0].ptsMs).toBe(5000)
+})
+
 test('a picture that only another temporal layer needs is not left out', async ({ page }) => {
   // the one before it is such a picture, and the sound has passed it
   const [whole, followed] = await page.evaluate(() => Promise.all([{}, { from: 2125, first: true }].map(async options =>

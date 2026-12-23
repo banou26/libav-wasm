@@ -228,7 +228,8 @@ public:
   /** The milliseconds of work for a late packet, and how much further in the film a packet is, on average. */
   double cost = 0;
   double step = 40;
-  bool layered = false;
+  /** Whether a picture that is marked as needed by no other one may be needed all the same, so none is left out. */
+  bool keep_all = false;
   double next_frame_ms = 0;
   double fps = 0;
   bool demux_eof = false;
@@ -1701,6 +1702,13 @@ public:
           if (newest_ms > -INFINITY) step += (max(0.0, time - newest_ms) - step) / 64;
           newest_ms = max(newest_ms, time);
         }
+        // Half a picture. Only the first half has a time in many recordings, and without it the decoder takes the other half for
+        // one of the next picture.
+        auto* stream = input_format_context->streams[pkt->stream_index];
+        if (pkt->stream_index == video_stream_index && stream->codecpar->codec_id == AV_CODEC_ID_H264)
+          if (auto* parser = av_stream_get_parser(stream))
+            keep_all |= parser->picture_structure == AV_PICTURE_STRUCTURE_TOP_FIELD ||
+              parser->picture_structure == AV_PICTURE_STRUCTURE_BOTTOM_FIELD;
       }
       int index = pkt->stream_index;
       bool is_video = index == video_stream_index;
@@ -1866,7 +1874,7 @@ public:
           const double before = emscripten_get_now();
           // the newest one may be the last of the film
           const bool late = following && pkt && packet_ms(pkt) + 0.001 < max(seek_ms, min(newest_ms, from_ms + before - started));
-          video_decoder_avcc->skip_frame = late && !layered ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+          video_decoder_avcc->skip_frame = late && !keep_all ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
           // A null packet at input EOF starts the drain. Keep receiving across
           // batch boundaries until the decoder itself returns EOF.
           ret = avcodec_send_packet(video_decoder_avcc, pkt);
@@ -1927,7 +1935,7 @@ public:
     if (video_decoder_avcc) return true;
 
     AVStream* video_stream = input_format_context->streams[video_stream_index];
-    layered = has_temporal_layers(video_stream->codecpar);
+    keep_all = has_temporal_layers(video_stream->codecpar);
     video_decoder_avc = avcodec_find_decoder(video_stream->codecpar->codec_id);
     if (!video_decoder_avc) return false;
 
