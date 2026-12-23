@@ -506,10 +506,13 @@ test('a decoder behind the sound leaves out the pictures no other one needs', as
 })
 
 test('a seek to the very time of a picture hands out that one, also when no other one needs it', async ({ page }) => {
-  // the time as a player may have worked it out, further by the smallest step there is, and no sound that has passed it
-  const { pictures: [picture] } = await page.evaluate(() =>
-    window.harness.follow('h264-bframes-aac.mkv', { seek: 0.125 + 2 ** -55, from: -1e9, first: true }))
-  expect(picture.ptsMs).toBe(125)
+  const first = await page.evaluate(() => Promise.all([
+    // the time as a player may have worked it out, further by the smallest step there is, and no sound that has passed it
+    { seek: 0.125 + 2 ** -55, from: -1e9 },
+    // a sound that is there too, and goes on
+    { seek: 0.125, from: 125, tick: 0.3 },
+  ].map(async options => (await window.harness.follow('h264-bframes-aac.mkv', { ...options, first: true })).pictures[0].ptsMs)))
+  expect(first).toEqual([125, 125])
 })
 
 test('the last picture comes even when the sound goes on after it, also after a seek there', async ({ page }) => {

@@ -1873,8 +1873,9 @@ public:
           if (ret == AVERROR_EXIT || ret == AVERROR(ENOBUFS)) break;
           if (ret < 0 && ret != AVERROR_EOF) throw runtime_error(ffmpegErrStr(ret));
           const double before = emscripten_get_now();
-          // the newest one may be the last of the film
-          const bool late = following && pkt && packet_ms(pkt) + 0.001 < max(seek_ms, min(newest_ms, from_ms + before - started));
+          // Once the next one is due. The newest one may be the last of the film.
+          const bool late = following && pkt &&
+            packet_ms(pkt) + step + 0.001 < max(seek_ms, min(newest_ms, from_ms + before - started));
           video_decoder_avcc->skip_frame = late && !keep_all ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
           // A null packet at input EOF starts the drain. Keep receiving across
           // batch boundaries until the decoder itself returns EOF.
