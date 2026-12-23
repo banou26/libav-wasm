@@ -515,6 +515,20 @@ test('a seek to the very time of a picture hands out that one, also when no othe
   expect(first).toEqual([125, 125])
 })
 
+test('a seek back hands out no picture that was decoded before it', async ({ page }) => {
+  const times = await page.evaluate(async () => {
+    const r = await window.harness.software('hevc10-opengop-aac.mkv')
+    try {
+      await r.init()
+      // the decoder has the last picture ready, too
+      for (let time = 0; time < 9900;) time = (await r.readVideo({ maxFrames: 1 })).frames[0].ptsMs
+      await r.seek(3.02)
+      return (await r.readVideo({ maxFrames: 2 })).frames.map(({ ptsMs }) => Math.round(ptsMs))
+    } finally { await r.destroy() }
+  })
+  expect(times).toEqual([3042, 3083])
+})
+
 test('the last picture comes even when the sound goes on after it, also after a seek there', async ({ page }) => {
   const [end, sought, paused, plain] = await page.evaluate(() => Promise.all([
     { from: 60000 }, { from: 60000, seek: 19.99 }, { from: -1e9, seek: 19.99 }, { seek: 19.99 },

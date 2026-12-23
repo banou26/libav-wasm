@@ -1785,7 +1785,11 @@ public:
     newest_ms = -INFINITY;
     next_frame_ms = 0;
     if (video_frame) av_frame_unref(video_frame);
-    if (video_decoder_avcc) avcodec_flush_buffers(video_decoder_avcc);
+    if (video_decoder_avcc) {
+      avcodec_flush_buffers(video_decoder_avcc);
+      // the HEVC decoder keeps the pictures it had ready
+      while (video_frame && avcodec_receive_frame(video_decoder_avcc, video_frame) >= 0) av_frame_unref(video_frame);
+    }
   }
 
   // Probe metadata can be incomplete. Decoded frames are authoritative, including
