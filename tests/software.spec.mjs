@@ -529,6 +529,11 @@ test('a seek back hands out no picture that was decoded before it', async ({ pag
   expect(times).toEqual([3042, 3083])
 })
 
+test('a Flash film whose sound starts before its picture plays from its first one', async ({ page }) => {
+  const times = await page.evaluate(async () => (await window.harness.follow('flash.flv', {})).pictures.map(({ ptsMs }) => ptsMs))
+  expect(times).toEqual(Array.from({ length: 60 }, (_, i) => i * 100))
+})
+
 test('a jump to the start shows the first picture, also where others are stored before their time', async ({ page }) => {
   const first = await page.evaluate(() => Promise.all(['hevc-aac.ts', 'clock-again.ts'].map(async name =>
     (await window.harness.follow(name, { seek: 0, first: true })).pictures[0].ptsMs)))

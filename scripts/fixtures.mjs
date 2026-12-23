@@ -380,6 +380,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-output_ts_offset', '95440'],
   },
   {
+    name: 'flash.flv',
+    why: 'the sound starts 25 ms before the picture, and FFmpeg refuses to go to a time before the first picture of an flv',
+    seconds: 6,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'flv1', '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame', '-ar', '44100'],
+  },
+  {
     name: 'news-film-news.ts',
     why: 'the aac goes from stereo to 5.1 and back, which a transport stream may do and an init segment cannot say',
     seconds: 4,

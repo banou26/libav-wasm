@@ -1330,7 +1330,9 @@ public:
   int seek_to_start() {
     const int64_t start = start_time_offset < 0 ? start_time_offset - AV_TIME_BASE : 0;
     const auto base = input_format_context->streams[video_stream_index]->time_base;
-    return av_seek_frame(input_format_context, video_stream_index, av_rescale_q(start, AV_TIME_BASE_Q, base), AVSEEK_FLAG_BACKWARD);
+    const int ret = av_seek_frame(input_format_context, video_stream_index, av_rescale_q(start, AV_TIME_BASE_Q, base), AVSEEK_FLAG_BACKWARD);
+    // FLV, among others, refuses a time before its first picture
+    return ret < 0 ? av_seek_frame(input_format_context, video_stream_index, offset_in(base), AVSEEK_FLAG_BACKWARD) : ret;
   }
 
   // a timestamp read straight off a packet or an index entry, as seconds from the start of the content
