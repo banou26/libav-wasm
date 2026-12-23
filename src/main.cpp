@@ -388,10 +388,10 @@ public:
   /** After this much work a decoder that follows the sound hands over what it has, and hears where the sound is now. */
   static constexpr double BUSY_MS = 40;
   /**
-   * How many packets the decoder may still refuse until the film counts as one that it cannot decode. They may only be
-   * damaged, or wait for the next keyframe, and that is what all of them do once there was a picture.
+   * How many packets the decoder has refused. They may only be damaged, or wait for the next keyframe, but a film that ends
+   * without a picture, or has none after 300 of them, counts as one that it cannot decode. Below 0 once there was a picture.
    */
-  int refusals_left = 300;
+  int refusals = 0;
 
   /* The fragment being written. frag_custom leaves it to this class to decide where one ends. */
   bool frag_open = false;
@@ -1964,6 +1964,7 @@ public:
       // A frame held at the exclusive time limit is already out of the decoder.
       if (!video_frame->data[0]) {
         ret = avcodec_receive_frame(video_decoder_avcc, video_frame);
+        if (ret == AVERROR_EOF && refusals > 0) throw runtime_error("Video packet: " + ffmpegErrStr(AVERROR_INVALIDDATA));
         if (ret == AVERROR_EOF) break;
         if (ret == AVERROR(EAGAIN)) {
           if (spent) { ret = 0; break; }
@@ -1987,11 +1988,11 @@ public:
         }
         if (ret < 0) {
           // FFmpeg's own decoder of AV1 needs a graphics card, so such a film fails at once
-          if (--refusals_left < 0 || video_decoder_avc->id == AV_CODEC_ID_AV1) throw runtime_error("Video packet: " + ffmpegErrStr(ret));
+          if (++refusals > 300 || video_decoder_avc->id == AV_CODEC_ID_AV1) throw runtime_error("Video packet: " + ffmpegErrStr(ret));
           ret = 0;
           continue;
         }
-        refusals_left = INT_MAX;
+        refusals = INT_MIN;
       }
       const auto* f = video_frame;
       double pts_ms = f->best_effort_timestamp == AV_NOPTS_VALUE

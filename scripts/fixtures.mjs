@@ -440,6 +440,14 @@ export const FIXTURES = [
     args: ['-filter:v', colourByTime, '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-bsf:v', "noise=amount='eq(n,20)+between(n,45,400)'"],
   },
   {
+    name: 'noise.avi',
+    why: 'all of its pictures are noise, but they are so few that they could be the damaged start of a longer film',
+    seconds: 2,
+    inputs: inputs(),
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-bsf:v', 'noise=amount=1'],
+  },
+  {
     name: 'hevc-aac.ts',
     why: 'the hevc profile_tier_level has to be read out of an Annex-B SPS, emulation prevention and all',
     seconds: 20,

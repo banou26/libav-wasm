@@ -579,8 +579,8 @@ test('a damaged picture is left out, and the film goes on after it', async ({ pa
 })
 
 test('a film that cannot be decoded ends with its error', async ({ page }) => {
-  const errors = await page.evaluate(() => Promise.all([['damaged.avi', { seek: 5 }], ['av1-opus.webm', {}]].map(([name, options]) =>
+  const errors = await page.evaluate(() => Promise.all([['damaged.avi', { seek: 5 }], ['noise.avi', {}], ['av1-opus.webm', {}]].map(([name, options]) =>
     window.harness.follow(name, options).then(() => 'played', error => error.message))))
-  // 350 damaged pictures before the first good one, and a codec that this build has no decoder for
-  expect(errors).toEqual([expect.stringContaining('Invalid data'), expect.stringContaining('not implemented')])
+  // 350 damaged pictures before the first good one, no other than damaged ones, and a codec that this build has no decoder for
+  expect(errors).toEqual([expect.stringContaining('Invalid data'), expect.stringContaining('Invalid data'), expect.stringContaining('not implemented')])
 })
