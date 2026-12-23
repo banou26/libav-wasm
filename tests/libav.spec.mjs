@@ -886,6 +886,15 @@ test.describe('a download that is not finished', () => {
   }
 })
 
+test('sound whose frames run over the borders of packets is copied', async ({ page }) => {
+  await open(page)
+  const { audio } = await sourcePackets('shifted-aac.ts')
+  for (const video of ['passthrough', 'software', 'none']) {
+    const written = await page.evaluate((video) => window.harness.timeline('shifted-aac.ts', { video, reads: 100 }), video)
+    expect(written.audioStart, `video: '${video}'`).toBe(audio[1].tail)
+  }
+})
+
 // passed through, converted, and passed through again
 for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv']) {
   test(`missing sound is silent, and what comes after it keeps its time (${name})`, async ({ page }) => {

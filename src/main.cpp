@@ -93,10 +93,10 @@ struct AacConfig {
     if (at + 4 <= size * 8) channels = read(4);
   }
 
-  /** What the header of an ADTS frame says (1.A.2.2). */
+  /** What the header of an ADTS frame says (1.A.2.2). A recording can start in the middle of a frame, which has none. */
   static AacConfig adts(const uint8_t* data, int size) {
     AacConfig config;
-    if (size < 4) return config;
+    if (size < 4 || data[0] != 0xff || (data[1] & 0xf6) != 0xf0) return config;
     config.type = (data[2] >> 6) + 1;
     config.rate = RATES[data[2] >> 2 & 15];
     config.channels = (data[2] & 1) << 2 | data[3] >> 6;

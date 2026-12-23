@@ -351,6 +351,14 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-output_ts_offset', '600'],
     inputs: inputs(),
   },
+  {
+    name: 'shifted-aac.ts',
+    why: 'as in many recordings, the frames of the sound run over the borders of packets, and the first and the last one are cut',
+    seconds: 5,
+    shiftSound: true,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
   ...[['front.mp4', '-movflags', '+faststart'], ['fragments.mp4', '-movflags', '+frag_keyframe+empty_moov'], ['h264-aac.flv']].map(([name, ...options]) => ({
     name,
     why: 'a download that is not finished ends in the middle of a picture, and these play without their end',
@@ -698,7 +706,7 @@ ${chapters.map(([title, start], index) => `  <ChapterAtom><ChapterUID>${(edition
 
 /** the spec decides the bytes, so its hash decides whether a cached fixture is still valid */
 const specHash = (fixture) =>
-  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.layerHevc ? ['layerHevc'] : []), ...(fixture.stream ? [String(fixture.stream)] : []), ...(fixture.timePairs ? ['timePairs'] : []), ...(fixture.attachment ? [fixture.attachment] : []), ...(fixture.then ? [fixture.then] : [])])).digest('hex').slice(0, 16)
+  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.layerHevc ? ['layerHevc'] : []), ...(fixture.stream ? [String(fixture.stream)] : []), ...(fixture.timePairs ? ['timePairs'] : []), ...(fixture.shiftSound ? ['shiftSound'] : []), ...(fixture.attachment ? [fixture.attachment] : []), ...(fixture.then ? [fixture.then] : [])])).digest('hex').slice(0, 16)
 
 /** an element id keeps its length marker, a size drops it */
 const vint = (bytes, at, keepMarker) => {
@@ -791,6 +799,24 @@ const timePairs = async (path) => {
   await writeFile(path, bytes)
 }
 
+/** Moves the sound of a transport stream 100 bytes on in its packets. The last 100 bytes come first. */
+const shiftSound = async (path) => {
+  const bytes = await readFile(path)
+  const places = []
+  for (let packet = 0; packet < bytes.length; packet += 188) {
+    const [, high, low, flags, adaptation] = bytes.subarray(packet)
+    // ffmpeg gives the second stream the PID 0x101
+    if ((high & 0x1f) !== 1 || low !== 1) continue
+    let at = packet + 4 + (flags & 0x20 ? 1 + adaptation : 0)
+    // past the header of a PES packet
+    if (high & 0x40) at += 9 + bytes[at + 8]
+    while (at < packet + 188) places.push(at++)
+  }
+  const sound = places.map(at => bytes[at])
+  places.forEach((at, i) => { bytes[at] = sound.at(i - 100) })
+  await writeFile(path, bytes)
+}
+
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
   const stampPath = `${target}.spec`
@@ -851,6 +877,7 @@ const build = async (fixture) => {
   if (fixture.dropFrameRate) await dropFrameRate(target)
   if (fixture.layerHevc) await layerHevc(target)
   if (fixture.timePairs) await timePairs(target)
+  if (fixture.shiftSound) await shiftSound(target)
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }
 }
