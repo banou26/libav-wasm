@@ -1738,9 +1738,10 @@ public:
   /**
    * When the first picture that the sound has not passed at `from_ms` would come more than LATE_MS late, the decoder goes on
    * from the last keyframe the sound has passed. When that is too late as well, and the next keyframe comes before the
-   * decoder has caught up, it goes on from that one, and the picture stands still until then.
+   * decoder has caught up, it goes on from that one, and the picture stands still until then. The packets it reads for that
+   * stay queued, so the next call looks further.
    */
-  int catch_up(double from_ms) {
+  int catch_up(double from_ms, double started) {
     auto& queue = video_packets.packets;
     int ret = 0;
     while (newest_ms < from_ms && (ret = queue_packet()) >= 0);
@@ -1750,7 +1751,7 @@ public:
     size_t dropped = 0;
     const bool look = !jumped && behind * pace > LATE_MS;
     for (size_t i = 1; look; ++i) {
-      while (i >= queue.size() && (ret = queue_packet(4 * QUEUE_BYTES)) >= 0);
+      while (i >= queue.size() && emscripten_get_now() - started < BUSY_MS && (ret = queue_packet(4 * QUEUE_BYTES)) >= 0);
       // the packets after one that sets up the decoder anew need it
       if (i >= queue.size() || av_packet_get_side_data(queue[i - 1].get(), AV_PKT_DATA_NEW_EXTRADATA, nullptr)) break;
       const double ahead = packet_ms(queue[i].get()) - from_ms;
@@ -1858,7 +1859,7 @@ public:
     const bool following = from_ms > -INFINITY;
     const double started = emscripten_get_now();
     bool spent = false;
-    int ret = following ? catch_up(from_ms) : 0;
+    int ret = following ? catch_up(from_ms, started) : 0;
     if (ret < 0 && ret != AVERROR_EXIT) throw runtime_error(ffmpegErrStr(ret));
     for (int count = 0; count < max_frames && ret >= 0;) {
       // A frame held at the exclusive time limit is already out of the decoder.

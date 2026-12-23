@@ -195,14 +195,19 @@ window.harness = {
    * The pictures handed to a reader whose sound is at `from` ms and `pass` ms further with every call, up to the end of the
    * film or to the `first` one that is not before `from`. On a worker with a `tick` every look at the clock is that many ms
    * later, so its decoder seems equally slow in every run. Before that, the sound is read until it was `refused` that often.
+   * `reads` is how often the longest call read from the film.
    */
   async follow(name, { from, pass = 0, tick, seek, first = false, refused = 0, ...options }) {
     const entry = new URL(DEFAULT_WORKER, location)
     const slow = tick && URL.createObjectURL(new Blob(
       [`let now = 0; performance.now = () => now += ${tick}; await import('${entry}')`], { type: 'text/javascript' },
     ))
+    const source = options.read ?? (await sourceFor(name)).read
+    let count = 0
+    let reads = 0
+    const read = (...range) => { count++; return source(...range) }
     // a worker from a blob resolves no path against this page
-    const remuxer = await this.software(name, { ...options, ...slow && { workerUrl: slow, publicPath: `${location.origin}/build/` } })
+    const remuxer = await this.software(name, { ...options, read, ...slow && { workerUrl: slow, publicPath: `${location.origin}/build/` } })
     try {
       await remuxer.init()
       if (seek !== undefined) await remuxer.seek(seek)
@@ -211,13 +216,15 @@ window.harness = {
       const start = performance.now()
       for (let call = 1; call < 5000; call++) {
         const limits = from === undefined ? { maxFrames: 9 } : { maxFrames: 3, fromMs: from + (call - 1) * pass }
+        count = 0
         const { frames, finished } = await remuxer.readVideo(limits)
+        reads = Math.max(reads, count)
         for (const { ptsMs, afterGap, y, u, v } of frames) {
           pictures.push({ call, ptsMs: Math.round(ptsMs), afterGap, sha256: await hexSha256(await new Blob([y, u, v]).arrayBuffer()) })
         }
         if (finished || (first && pictures.at(-1)?.ptsMs >= (from ?? 0))) break
       }
-      return { pictures, ms: performance.now() - start }
+      return { pictures, reads, ms: performance.now() - start }
     } finally {
       await remuxer.destroy()
       if (slow) URL.revokeObjectURL(slow)

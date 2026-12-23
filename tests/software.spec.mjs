@@ -454,6 +454,13 @@ test('a decoder far behind the sound goes on from a keyframe, and a fast one dec
     .toEqual([[5000], [10010], [], []])
 })
 
+test('a decoder that looks for a keyframe lets the sound be read in between', async ({ page }) => {
+  // its only keyframe is the first, and it is read in 60 parts
+  const { reads } = await page.evaluate(() =>
+    window.harness.follow('h264-unneeded.mkv', { from: 2000, pass: 40, tick: 20, bufferSize: 50_000 }))
+  expect(reads).toBeLessThan(10)
+})
+
 test('a decoder that catches up with the sound hands out the pictures on its way', async ({ page }) => {
   const { pictures } = await page.evaluate(() => window.harness.follow('h264-bframes-aac.mkv', { from: 3000, tick: 5, first: true }))
   const times = pictures.map(({ ptsMs }) => ptsMs)
