@@ -83,7 +83,7 @@ const withAbort = async <T>(signal: AbortSignal, task: Promise<T>): Promise<T> =
     if (signal.aborted) abort()
     else signal.addEventListener('abort', abort)
   })
-  try { return await Promise.race([task, aborted]) }
+  try { return await Promise.race([aborted, task]) }
   finally { signal.removeEventListener('abort', abort!) }
 }
 
@@ -109,14 +109,16 @@ const makeSession = async ({
 
   // A worker that cannot be loaded, or fails outside of a call, leaves every call without an answer.
   const failure = new AbortController()
+  const connection = new AbortController()
   worker.addEventListener('error', ({ message }) => {
     worker.terminate()
     failure.abort(message ? `The worker failed: ${message}` : `The worker could not be loaded: ${workerUrl}`)
+    connection.abort()
   })
   const answer = <T>(call: Promise<T>) => withAbort(failure.signal, call)
 
   const start = async () => {
-    const { makeRemuxer } = await expose<Resolvers>({}, { transport: worker })
+    const { makeRemuxer } = await expose<Resolvers>({}, { transport: worker, unregisterSignal: connection.signal })
     return makeRemuxer({
       publicPath,
       length,
@@ -190,7 +192,7 @@ const makeSession = async ({
   const destroy = () => destroying ??= (async () => {
     cancel()
     await idle
-    try { if (!failure.signal.aborted) await answer(remuxer.destroy()) } finally { worker.terminate() }
+    try { if (!failure.signal.aborted) await answer(remuxer.destroy()) } finally { worker.terminate(); connection.abort() }
   })()
 
   return { worker, remuxer, wasmRead, answer, addTask, destroy }
