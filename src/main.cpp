@@ -2897,7 +2897,7 @@ public:
     for (;;) {
       const int64_t from = max(start, target - preroll);
       int ret = av_seek_frame(input_format_context, video_stream_index, from, AVSEEK_FLAG_BACKWARD);
-      if (ret < 0 || from == start) return ret;
+      if (ret < 0) return ret;
       for (;;) {
         AVPacket* pkt = nullptr;
         ret = next_packet(true, pkt);
@@ -2913,6 +2913,7 @@ public:
         if (pkt->dts == AV_NOPTS_VALUE || pkt->dts >= target) break;
       }
       reset_video();
+      if (from == start) return seek_to_start();
       preroll = preroll ? preroll * 2 : max<int64_t>(1, av_rescale_q(1, {1, 1}, base));
     }
   }

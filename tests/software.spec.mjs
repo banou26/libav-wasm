@@ -529,6 +529,12 @@ test('a seek back hands out no picture that was decoded before it', async ({ pag
   expect(times).toEqual([3042, 3083])
 })
 
+test('a jump to the start shows the first picture, also where others are stored before their time', async ({ page }) => {
+  const first = await page.evaluate(() => Promise.all(['hevc-aac.ts', 'clock-again.ts'].map(async name =>
+    (await window.harness.follow(name, { seek: 0, first: true })).pictures[0].ptsMs)))
+  expect(first).toEqual([0, 0])
+})
+
 test('the last picture comes even when the sound goes on after it, also after a seek there', async ({ page }) => {
   const [end, sought, paused, plain] = await page.evaluate(() => Promise.all([
     { from: 60000 }, { from: 60000, seek: 19.99 }, { from: -1e9, seek: 19.99 }, { seek: 19.99 },
