@@ -892,6 +892,8 @@ test('sound whose frames run over the borders of packets is copied', async ({ pa
   for (const video of ['passthrough', 'software', 'none']) {
     const written = await page.evaluate((video) => window.harness.timeline('shifted-aac.ts', { video, reads: 100 }), video)
     expect(written.audioStart, `video: '${video}'`).toBe(audio[1].tail)
+    // the first and the last one are cut
+    expect(written.audio.length, `video: '${video}'`).toBe(audio.length - 2)
   }
 })
 

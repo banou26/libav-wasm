@@ -5,6 +5,8 @@ packet of a transport stream that lost a part in the middle of the film, which d
 A picture in a transport stream mostly has no length, so nothing says that it is cut off. It is when its last
 TS packet is not filled up. One in 184 pictures fits exactly, so that counts only where the film ends in it,
 or where the streams are mixed packet by packet, as in a broadcast, and it can end in any of them.
+Frames of AAC and AC-3 can run over the borders of packets. Their parser knows from the header of a frame how much of
+it is missing, and does not hand out the one that the file ends in.
 Still the case in FFmpeg 9.1.
 
 --- a/libavformat/demux.c
@@ -59,3 +61,18 @@ Still the case in FFmpeg 9.1.
                      ret = new_pes_packet(pes, pkt);
                      if (ret < 0)
                          return ret;
+--- a/libavcodec/aac_ac3_parser.c
++++ b/libavcodec/aac_ac3_parser.c
+@@ -75,6 +75,12 @@
+             }
+         }
+ 
++        if (!buf_size && s->remaining_size > 0) {
++            *poutbuf      = NULL;
++            *poutbuf_size = 0;
++            return 0;
++        }
++
+         if(ff_combine_frame(pc, i, &buf, &buf_size)<0){
+             s->remaining_size -= FFMIN(s->remaining_size, buf_size);
+             *poutbuf = NULL;
