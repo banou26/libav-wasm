@@ -940,7 +940,8 @@ for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv', 'hole-opus.
 
 test('a film whose sound starts late begins with silence', async ({ page }) => {
   await open(page)
-  const { audio } = await page.evaluate(() => window.harness.timeline('late-sound.mkv', { reads: 1 }))
+  // it is known once a second of the sound has come
+  const { audio } = await page.evaluate(() => window.harness.timeline('late-sound.mkv', { reads: 5 }))
   expect(audio[0]).toBeCloseTo(0, 1)
 })
 
