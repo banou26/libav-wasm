@@ -2500,8 +2500,11 @@ public:
     if (copies_aac()) return copied_silence().seconds;
     const auto* stream = input_format_context->streams[audio_index];
     const double seconds = pkt->duration * av_q2d(stream->time_base);
-    // a packet lasts a multiple of 2.5 ms, and those of 2.5 ms are said to last 2
-    return stream->codecpar->codec_id == AV_CODEC_ID_OPUS ? ceil(seconds * 400 - 0.1) / 400 : seconds;
+    // Matroska says 2 ms of a packet of 2.5, MP4 counts the sound that is missing after it as well, and NUT says nothing
+    if (stream->codecpar->codec_id != AV_CODEC_ID_OPUS || pkt->size < 2) return seconds;
+    const int mode = pkt->data[0] >> 3, code = pkt->data[0] & 3;
+    const double frame = mode >= 16 ? 2.5 * (1 << mode % 4) : mode >= 12 ? 10 << mode % 2 : mode % 4 == 3 ? 60 : 10 << mode % 4;
+    return frame / 1000 * (code == 0 ? 1 : code < 3 ? 2 : pkt->data[1] & 63);
   }
 
   /** The seconds of silence that belong in front of the first packet that waits, or 0: the least that any of them is late. */

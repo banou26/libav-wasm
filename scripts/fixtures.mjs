@@ -373,7 +373,7 @@ export const FIXTURES = [
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', ...options],
   })),
-  ...[['hole-aac.mkv', 'aac'], ['hole-mp3.mkv', 'libmp3lame'], ['hole-opus.mkv', 'libopus']].map(([name, encoder]) => ({
+  ...[['hole-aac.mkv', 'aac'], ['hole-mp3.mkv', 'libmp3lame'], ['hole-opus.mkv', 'libopus'], ['hole-opus.mp4', 'libopus']].map(([name, encoder]) => ({
     name,
     why: 'the sound from 4 to 6 s is missing, as after a bad reception, and what comes after it came 2 s early',
     seconds: 10,
@@ -400,6 +400,27 @@ export const FIXTURES = [
     seconds: 10,
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'libopus', '-frame_duration', '2.5', '-application', 'lowdelay'],
+  },
+  {
+    name: 'opus.nut',
+    why: 'NUT does not say how long a packet of opus lasts',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'libopus'],
+  },
+  {
+    name: 'wrong-end.mkv',
+    why: 'the last packet of the sound has a time 300 s too late',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame', '-bsf:a', "setts=ts='TS+gt(TS*TB,9.97)*300/TB'"],
+  },
+  {
+    name: 'late-sound.mkv',
+    why: 'the sound starts 3 s after the picture, and a browser does not play before it has both',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-bsf:a', "noise=drop='lt(pts*tb,3)'"],
   },
   {
     name: 'long-hole.mkv',

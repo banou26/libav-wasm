@@ -907,8 +907,8 @@ test('sound whose frames run over the borders of packets is copied', async ({ pa
   }
 })
 
-// passed through, converted, and passed through again
-for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv']) {
+// passed through, converted, and passed through again, from a container that hides the hole in the length of a packet too
+for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv', 'hole-opus.mp4']) {
   test(`missing sound is silent, and what comes after it keeps its time (${name})`, async ({ page }) => {
     await open(page)
     expect(await page.evaluate((name) => window.harness.heard(name), name))
@@ -932,6 +932,8 @@ for (const [why, name] of [
   ['whose clock runs ahead for a moment', 'stalled-times.mkv'],
   ['that its decoder hands out late', 'late-wma.mkv'],
   ['in packets of 2.5 ms', 'short-opus.mkv'],
+  ['whose packets do not say how long they last', 'opus.nut'],
+  ['whose last packet has a wrong time', 'wrong-end.mkv'],
 ]) {
   test(`sound ${why} gets no silence`, async ({ page }) => {
     await open(page)
