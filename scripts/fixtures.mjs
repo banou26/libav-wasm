@@ -373,6 +373,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-bsf:a', "setts=ts='TS+between(TS*TB,5,5.5)*(5.5-TS*TB)*0.8/TB'"],
   },
   {
+    name: 'late-wma.mkv',
+    why: "a decoder of Windows Media is up to three frames late. FFmpeg's encoder never shows that, so here the times run 0.15 s ahead",
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'wmav2', '-bsf:a', "setts=ts='TS+gte(N,10)*0.15/TB'"],
+  },
+  {
     name: 'clock-again.ts',
     why: 'the clock of a transport stream has 33 bits, and it starts again 2.3 s into this one',
     seconds: 8,

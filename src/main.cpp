@@ -433,10 +433,11 @@ public:
 
   /**
    * Chrome plays sound by its length, whatever the times of its packets say, and the encoder counts the same way. So where
-   * some is missing, what comes after it would be early, and silence takes its place, from this many seconds on. Less is left
-   * alone: after a seek the decoder of WMA leaves out a frame, which lasts 64 ms at 32 kHz.
+   * some is missing, what comes after it would be early, and silence takes its place, from this many seconds on.
    */
   static constexpr double SHORTEST_HOLE = 0.07;
+  /** The same for Windows Media, whose decoders are up to three frames late: 160 ms after a jump in healthy films. */
+  static constexpr double SHORTEST_WMA_HOLE = 0.25;
   /** A clock that jumps further ahead is that of another recording, joined to this one. The sound goes on without a break. */
   static constexpr double LONGEST_HOLE = 600;
   /** What follows a hole waits until this many seconds of sound agree that it is one. A packet with a wrong time is none. */
@@ -2504,7 +2505,8 @@ public:
       hole = min(hole, audio_time(pkt.get()) - end);
       end += audio_length(pkt.get());
     }
-    return hole > SHORTEST_HOLE && hole < LONGEST_HOLE ? hole : 0;
+    const bool wma = !strncmp(avcodec_get_name(input_format_context->streams[audio_index]->codecpar->codec_id), "wma", 3);
+    return hole > (wma ? SHORTEST_WMA_HOLE : SHORTEST_HOLE) && hole < LONGEST_HOLE ? hole : 0;
   }
 
   void write_audio(bool at_end = false) {
