@@ -84,6 +84,9 @@ The mp4 output carries the turn and the sample aspect ratio, and Chrome applies 
 turn, and Firefox takes the shape of H.264 from the stream alone. The pictures of `readVideo()` come as they
 are stored.
 
+A film below 1280 by 577 pixels that does not name its colours is BT.601 to every player. The mp4 output says so,
+since Chrome takes it for BT.709 when it comes through MediaSource.
+
 ```ts
 const session = await makeRemuxer({ ...options, video: 'software' })
 const init = await session.init()
@@ -107,7 +110,8 @@ const afterSeek = await session.seek(90) // seconds in both modes
   before `untilMs` if supplied or after reaching 32 MiB of decoded pixels. An empty batch
   can mean the next frame is at the time limit.
   Plane strides are bytes. Each tightly packed Y, U and V array owns its buffer. Read 10-bit
-  samples as little-endian unsigned 16-bit values. Frame metadata overrides the probe.
+  samples as little-endian unsigned 16-bit values. Frame metadata overrides the probe: a broadcast goes from
+  4:3 to 16:9 and back, and its `sarNum` and `sarDen` with it.
 - `fromMs` keeps the pictures with a sound that runs on by itself: pass the time it has reached with
   every call. A decoder that is behind leaves out the pictures no other one needs. When the picture of
   that time would still come more than 300 ms late, it goes on from a keyframe if that is sooner, which can

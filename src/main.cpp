@@ -154,6 +154,28 @@ typedef struct Attachment {
   size_t ptr;
 } Attachment;
 
+/** What the colours of a picture mean, each part of it known or not. */
+struct Colours {
+  AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED;
+  AVColorTransferCharacteristic transfer = AVCOL_TRC_UNSPECIFIED;
+  AVColorSpace matrix = AVCOL_SPC_UNSPECIFIED;
+
+  static Colours of(const AVCodecParameters* par) { return { par->color_primaries, par->color_trc, par->color_space }; }
+  static Colours of(const AVFrame* frame) { return { frame->color_primaries, frame->color_trc, frame->colorspace }; }
+  Colours or_else(const Colours& other) const {
+    return {
+      primaries == AVCOL_PRI_UNSPECIFIED ? other.primaries : primaries,
+      transfer == AVCOL_TRC_UNSPECIFIED ? other.transfer : transfer,
+      matrix == AVCOL_SPC_UNSPECIFIED ? other.matrix : matrix,
+    };
+  }
+  void put(AVCodecParameters* par) const {
+    par->color_primaries = primaries;
+    par->color_trc = transfer;
+    par->color_space = matrix;
+  }
+};
+
 typedef struct SubtitleFragment {
   int streamIndex;
   bool isHeader;
@@ -256,6 +278,7 @@ public:
   bool software = false;
   // the sound is the mp4's only track: the pictures are decoded beside it in software mode, or dropped
   bool sound_alone = false;
+  Colours container_colours;
   unsigned generation = 0;
   AVFrame* video_frame = nullptr;
   /** Pictures before this are not handed out: the target of the last seek, or the keyframe the decoder went on from. */
@@ -1287,6 +1310,10 @@ public:
 
   // input-only discovery, shared by both init_streams branches and by the thumbnail path, which has no output
   void find_video_stream() {
+    // what the container says of the colours, for FFmpeg's HEVC decoder forgets it where the stream says nothing
+    std::vector<Colours> said;
+    for (unsigned i = 0; i < input_format_context->nb_streams; i++)
+      said.push_back(Colours::of(input_format_context->streams[i]->codecpar));
     int ret = avformat_find_stream_info(input_format_context, nullptr);
     if (ret < 0) {
       throw std::runtime_error(
@@ -1326,6 +1353,8 @@ public:
 
     if (video_stream_index >= 0) {
       AVStream* chosen = input_format_context->streams[video_stream_index];
+      container_colours = video_stream_index < said.size() ? said[video_stream_index] : Colours();
+      Colours::of(chosen->codecpar).or_else(container_colours).put(chosen->codecpar);
       start_time_offset = chosen->start_time != AV_NOPTS_VALUE && (chosen->start_time > 0 || chosen->pts_wrap_bits == 33)
         ? av_rescale_q(chosen->start_time, chosen->time_base, AV_TIME_BASE_Q)
         : 0;
@@ -1471,9 +1500,14 @@ public:
       // "Could not find tag for codec h264 in stream #0". Zero asks movenc to pick the mp4 tag itself.
       out_stream->codecpar->codec_tag = 0;
 
-      // movenc takes the track header's from the stream and the sample entry's from its parameters
-      if (i == video_stream_index)
+      if (i == video_stream_index) {
+        // movenc takes the track header's from the stream and the sample entry's from its parameters
         out_stream->sample_aspect_ratio = out_stream->codecpar->sample_aspect_ratio = pixel_shape();
+        // A small film that says nothing is BT.601 to every player, and to Chrome too, but not through MediaSource. It
+        // has to be told, and movenc writes no colours unless it knows all three.
+        if (in_codecpar->color_space == AVCOL_SPC_UNSPECIFIED && in_codecpar->width < 1280 && in_codecpar->height <= 576)
+          Colours::of(in_codecpar).or_else({ AVCOL_PRI_BT709, AVCOL_TRC_BT709, AVCOL_SPC_SMPTE170M }).put(out_stream->codecpar);
+      }
 
       streams_list[i] = out_index++;
     }
@@ -1945,25 +1979,29 @@ public:
 
     auto range = frame ? frame->color_range : par->color_range;
     auto name = [](const char* value) { return string(value ? value : "unknown"); };
+    const Colours colours = frame ? Colours::of(frame).or_else(container_colours) : Colours::of(par);
+    const AVRational shape = pixel_shape(frame);
     val info = val::object();
     info.set("width", frame ? frame->width : par->width);
     info.set("height", frame ? frame->height : par->height);
     info.set("bitDepth", depth);
     info.set("chromaSubsampling", string(y ? "420" : x ? "422" : "444"));
     info.set("colorRange", string(range == AVCOL_RANGE_JPEG ? "full" : "limited"));
-    info.set("colorMatrix", name(av_color_space_name(frame ? frame->colorspace : par->color_space)));
-    info.set("colorPrimaries", name(av_color_primaries_name(frame ? frame->color_primaries : par->color_primaries)));
-    info.set("colorTransfer", name(av_color_transfer_name(frame ? frame->color_trc : par->color_trc)));
+    info.set("colorMatrix", name(av_color_space_name(colours.matrix)));
+    info.set("colorPrimaries", name(av_color_primaries_name(colours.primaries)));
+    info.set("colorTransfer", name(av_color_transfer_name(colours.transfer)));
+    info.set("sarNum", shape.num > 0 ? shape.num : 1);
+    info.set("sarDen", shape.num > 0 ? shape.den : 1);
     return info;
   }
 
   // 0/1 when unknown. The container goes first, but Matroska without a display size reads as square pixels, which must
   // not hide what the stream says. For a film with a half for each eye FFmpeg makes the container's shape twice as wide or high.
-  AVRational pixel_shape() {
+  AVRational pixel_shape(const AVFrame* frame = nullptr) {
     auto* stream = input_format_context->streams[video_stream_index];
     auto* par = stream->codecpar;
-    auto own = par->sample_aspect_ratio;
-    auto shape = av_guess_sample_aspect_ratio(input_format_context, stream, nullptr);
+    auto own = frame && frame->sample_aspect_ratio.num > 0 ? frame->sample_aspect_ratio : par->sample_aspect_ratio;
+    auto shape = av_guess_sample_aspect_ratio(input_format_context, stream, const_cast<AVFrame*>(frame));
     if (av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_STEREO3D) ||
         (shape.num == shape.den && own.num > 0 && own.den > 0)) shape = own;
     // no film has a shape beyond these, and Chrome refuses a picture of more than 32767 pixels
@@ -1984,13 +2022,10 @@ public:
   val video_info() {
     auto* stream = input_format_context->streams[video_stream_index];
     auto rate = av_guess_frame_rate(input_format_context, stream, nullptr);
-    auto sar = pixel_shape();
     fps = rate.num > 0 && rate.den > 0 ? av_q2d(rate) : 0;
     val info = video_format();
     info.set("codec", string(avcodec_get_name(stream->codecpar->codec_id)));
     info.set("fps", fps);
-    info.set("sarNum", sar.num > 0 ? sar.num : 1);
-    info.set("sarDen", sar.num > 0 ? sar.den : 1);
     info.set("rotation", rotation());
     info.set("duration", input_format_context->duration == AV_NOPTS_VALUE
       ? 0.0 : double(input_format_context->duration) / AV_TIME_BASE);
@@ -2209,7 +2244,7 @@ public:
     }
 
     // swscale assumes limited range BT.601 unless told. Untagged video follows the player: 709 above SD.
-    AVColorSpace matrix = frame->colorspace;
+    AVColorSpace matrix = Colours::of(frame).or_else(container_colours).matrix;
     if (matrix == AVCOL_SPC_UNSPECIFIED) {
       matrix = frame->width >= 1280 || frame->height > 576 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
     }

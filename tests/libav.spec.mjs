@@ -112,7 +112,7 @@ test.describe('remuxing', () => {
     test(`a film keeps its shape when only ${where} says that its pixels are not square`, async ({ page }) => {
       await open(page)
       expect(await page.evaluate((n) => window.harness.shown(n), name))
-        .toEqual({ width: 384, height: 160, quarters: 'red lime blue yellow' })
+        .toMatchObject({ width: 384, height: 160, quarters: 'red lime blue yellow' })
     })
   }
 
@@ -122,18 +122,24 @@ test.describe('remuxing', () => {
   ]) {
     test(what, async ({ page }) => {
       await open(page)
-      expect(await page.evaluate((n) => window.harness.shown(n), name)).toEqual({ width, height, quarters: 'red lime blue yellow' })
+      expect(await page.evaluate((n) => window.harness.shown(n), name)).toMatchObject({ width, height, quarters: 'red lime blue yellow' })
     })
   }
 
   test('a film stored on its side plays upright, and says how far to turn it', async ({ page }) => {
     await open(page)
     expect(await page.evaluate(() => window.harness.shown('phone.mp4')))
-      .toEqual({ width: 180, height: 320, quarters: 'lime blue yellow red' })
+      .toMatchObject({ width: 180, height: 320, quarters: 'lime blue yellow red' })
     const turns = await page.evaluate(() => Promise.all(
       ['phone.mp4', 'mirrored.mp4', 'h264-aac.mkv'].map(async (name) => (await window.harness.probe(name)).videoInfo.rotation),
     ))
     expect(turns).toEqual([270, 0, 0])
+  })
+
+  test('a small film without colour tags has the colours that players give it', async ({ page }) => {
+    await open(page)
+    const { centre } = await page.evaluate(() => window.harness.shown('h264-untagged.mkv'))
+    expect(Math.max(...[200, 40, 40].map((value, i) => Math.abs(centre[i] - value))), `it is ${centre}`).toBeLessThanOrEqual(5)
   })
 
   test('MediaSource accepts the output', async ({ page }) => {
@@ -1106,7 +1112,7 @@ test.describe('thumbnails', () => {
       for (const channel of shot.pixels[i]) expect(Math.abs(channel - value), `band ${i} is ${shot.pixels[i]}`).toBeLessThanOrEqual(5)
     }
   }
-  for (const name of ['hevc-pq.mkv', 'vp9-pq.webm', 'av1-pq.webm']) {
+  for (const name of ['hevc-pq.mkv', 'hevc-container-pq.mkv', 'vp9-pq.webm', 'av1-pq.webm']) {
     test(`an HDR keyframe looks like the browser shows the film: ${name}`, async ({ page }) => {
       await open(page)
       const { shots } = await page.evaluate(([n, row]) => window.harness.thumbnails(n, [2], { row }), [name, HDR_BANDS])
@@ -1138,8 +1144,9 @@ test.describe('thumbnails', () => {
     expectBands(await preview('av1-pq.webm'), [0, 136, 187, 254])
   })
 
-  for (const name of ['hevc-709.mkv', 'hevc-untagged.mkv', 'rgb.nut']) {
-    test(`a keyframe libav decodes keeps its colours: ${name}`, async ({ page }) => {
+  // the last one is decoded by the browser, the others by libav
+  for (const name of ['hevc-709.mkv', 'hevc-untagged.mkv', 'rgb.nut', 'h264-untagged.mkv']) {
+    test(`a keyframe keeps its colours: ${name}`, async ({ page }) => {
       await open(page)
       const { shots: [shot] } = await page.evaluate((n) => window.harness.thumbnails(n, [2]), name)
       expect(shot.error).toBeUndefined()

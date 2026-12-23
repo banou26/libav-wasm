@@ -16,15 +16,16 @@ type VideoFormat = {
   colorMatrix: string
   colorPrimaries: string
   colorTransfer: string
+  /** The shape of a pixel, wide over high: 1/1 when nothing says it. A broadcast changes it between 4:3 and 16:9. */
+  sarNum: number
+  sarDen: number
 }
 
-/** Input probe. Codec is the FFmpeg name, duration is in seconds and SAR is pixel aspect ratio.
+/** Input probe. Codec is the FFmpeg name and duration is in seconds.
  * Unknown duration, fps or bit depth is zero. A decoded frame can override the probe. */
 export type VideoInfo = VideoFormat & {
   codec: string
   fps: number
-  sarNum: number
-  sarDen: number
   /** Degrees clockwise the picture has to be turned to stand upright. Mirroring is left out. The mp4 output keeps both. */
   rotation: 0 | 90 | 180 | 270
   duration: number
@@ -581,10 +582,12 @@ const resolvers = {
       if (colorSpace && convertsColors(colorSpace)) tagged = colorSpace
       else toSdr = mapper
       if (!hasWebCodecs || (mapper && !codec.startsWith('av01'))) return
+      // a small film without colour tags has to look like its mp4, which says BT.601. Chromium 151 goes by it, Firefox and Safari do not
+      const matrix = toSdr ? 'bt709' : info.colorMatrix === 'unknown' && info.width < 1280 && info.height <= 576 ? 'smpte170m' : undefined
       const swConfig: VideoDecoderConfig = {
         codec, description, hardwareAcceleration: 'prefer-software',
         // Firefox names its frames after this, and converts none. Safari 26 goes by the file, for `converted` to read.
-        colorSpace: toSdr && { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709' },
+        colorSpace: matrix && { primaries: 'bt709', transfer: 'bt709', matrix },
       }
       useWebCodecs = await VideoDecoder.isConfigSupported(swConfig).then(res => res.supported === true, () => false)
       if (useWebCodecs) decoderConfig = swConfig

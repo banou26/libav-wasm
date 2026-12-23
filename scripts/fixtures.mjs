@@ -588,6 +588,34 @@ export const FIXTURES = [
     ],
   },
   {
+    name: 'hevc-container-pq.mkv',
+    why: 'only the container says that this film is HDR, which FFmpeg forgets once it has read the stream',
+    seconds: 6,
+    inputs: inputs(),
+    args: [
+      ...pqBands, '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none:colorprim=9:transfer=16:colormatrix=9:range=limited', '-crf', '10',
+      '-bsf:v', 'hevc_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2', '-c:a', 'aac',
+    ],
+  },
+  {
+    name: 'h264-untagged.mkv',
+    why: 'a small film with no colour tags is BT.601 to every player, and to Chrome too, but not through MediaSource',
+    seconds: 2,
+    inputs: inputs(),
+    args: [
+      '-filter:v', 'geq=r=200:g=40:b=40,scale=out_color_matrix=bt601:out_range=tv,format=yuv420p,setparams=colorspace=unknown:color_primaries=unknown:color_trc=unknown',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', '-c:a', 'aac',
+    ],
+  },
+  {
+    name: 'two-shapes.ts',
+    why: 'a broadcast goes from 16:9 to 4:3, and only its pictures say so',
+    seconds: 2,
+    inputs: inputs(),
+    args: ['-c:v', 'mpeg2video', '-pix_fmt', 'yuv420p', '-aspect', '16:9', '-c:a', 'mp2'],
+    then: [['-aspect', '4:3']],
+  },
+  {
     name: 'rgb.nut',
     why: 'swscale takes RGB through YUV and back, and used another matrix for each way above SD',
     seconds: 4,

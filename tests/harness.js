@@ -43,15 +43,16 @@ const centrePixel = async (png, row = []) => {
 
 const COLOURS = { 100: 'red', '010': 'lime', '001': 'blue', 110: 'yellow' }
 
-/** the size of a picture, and the colours of its quarters clockwise from the top left */
+/** the size of a picture, the colours of its quarters clockwise from the top left, and red, green and blue at its centre */
 const describePicture = (picture, width, height) => {
   const context = new OffscreenCanvas(width, height).getContext('2d')
   context.drawImage(picture, 0, 0, width, height)
+  const at = (x, y) => [...context.getImageData(Math.floor(width * x / 4), Math.floor(height * y / 4), 1, 1).data.slice(0, 3)]
   const quarters = [[1, 1], [3, 1], [3, 3], [1, 3]].map(([x, y]) => {
-    const { data } = context.getImageData(Math.floor(width * x / 4), Math.floor(height * y / 4), 1, 1)
-    return COLOURS[[...data.slice(0, 3)].map((value) => value > 127 ? 1 : 0).join('')] ?? `${data}`
+    const colour = at(x, y)
+    return COLOURS[colour.map((value) => value > 127 ? 1 : 0).join('')] ?? `${colour}`
   })
-  return { width, height, quarters: quarters.join(' ') }
+  return { width, height, quarters: quarters.join(' '), centre: at(2, 2) }
 }
 
 /** Top-level ISO BMFF fourcc types in order (at most `limit`). */

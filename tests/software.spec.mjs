@@ -143,6 +143,23 @@ test('a thumbnail probe identifies MPEG-4 Part 2 without opening a muxer', async
   expect(result).toMatchObject({ videoMimeType: '', videoInfo: { codec: 'mpeg4', width: 320, height: 240 } })
 })
 
+test('the pictures say when their shape changes', async ({ page }) => {
+  const shapes = await page.evaluate(async () => {
+    const film = await window.harness.software('two-shapes.ts')
+    try {
+      const { videoInfo } = await film.init()
+      const shapes = [videoInfo]
+      for (let finished = false; !finished;) {
+        const batch = await film.readVideo({ maxFrames: 9 })
+        shapes.push(...batch.frames)
+        finished = batch.finished
+      }
+      return shapes.map(({ sarNum, sarDen }) => `${sarNum}:${sarDen}`).filter((shape, i, all) => shape !== all[i - 1])
+    } finally { await film.destroy() }
+  })
+  expect(shapes).toEqual(['4:3', '1:1'])
+})
+
 for (const [name, targets, luma] of [
   ['hi10-aac.mkv', [6350, 2350], [544, 224]],
   ['h264-aac.ts', [12350, 4350], [125, 52]],
