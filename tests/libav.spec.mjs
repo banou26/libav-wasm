@@ -913,8 +913,17 @@ for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv', 'hole-opus.
     await open(page)
     expect(await page.evaluate((name) => window.harness.heard(name), name))
       .toEqual({ seconds: expect.closeTo(10, 0), silence: [[expect.closeTo(4, 1), expect.closeTo(6, 1)]] })
+    // a browser that was sent to a place without sound waits there
+    const { audio } = await page.evaluate((name) => window.harness.timeline(name, { target: 5 }), name)
+    expect(audio.some((time) => time > 5 && time < 5.1), `after a jump to 5 s its sound begins at ${audio[0]}`).toBe(true)
   })
 }
+
+test('a film whose sound starts late begins with silence', async ({ page }) => {
+  await open(page)
+  const { audio } = await page.evaluate(() => window.harness.timeline('late-sound.mkv', { reads: 1 }))
+  expect(audio[0]).toBeCloseTo(0, 1)
+})
 
 test('a long stretch of missing sound comes in parts', async ({ page }) => {
   await open(page)

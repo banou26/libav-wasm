@@ -445,6 +445,8 @@ public:
   std::deque<Packet> waiting_audio;
   /** Where the sound written so far ends by its length, in seconds of the content. INFINITY before the first of it. */
   double audio_end = INFINITY;
+  /** Where the viewer is at the start of the film or after a seek, in seconds of the content. */
+  double heard_from = 0;
   /** What the init segment says about AAC. All of the sound has to be like that. */
   AacConfig header_aac;
   bool after_copied_audio = false;
@@ -2462,7 +2464,10 @@ public:
   }
 
   int write_silence(double seconds, AVStream* out_stream) {
+    if (audio_end == INFINITY) audio_end = heard_from;
     if (needs_audio_transcoding) {
+      if (!audio_pts_initialized) next_audio_pts = llround(audio_end * audio_avcc->sample_rate);
+      audio_pts_initialized = true;
       for (int64_t left = llround(seconds * audio_avcc->sample_rate); left > 0; left -= aac_frame_size) {
         const int samples = min<int64_t>(left, aac_frame_size);
         if (av_frame_make_writable(audio_output_frame) < 0) return -1;
@@ -2512,7 +2517,7 @@ public:
     // AVI stores no times. FFmpeg works them out, wrongly for old films that state a constant rate for an MP3 without one.
     if (!strcmp(input_format_context->iformat->name, "avi")) return 0;
     if (!needs_audio_transcoding && copied_silence().frame.empty()) return 0;
-    double hole = INFINITY, end = audio_end;
+    double hole = INFINITY, end = audio_end == INFINITY ? heard_from : audio_end;
     for (const auto& pkt : waiting_audio) {
       hole = min(hole, audio_time(pkt.get()) - end);
       end += audio_length(pkt.get());
@@ -3012,6 +3017,7 @@ public:
 
     // fragments are cut on length only while the caller is still assembling this seek
     cut_on_length_until = timestamp + SEEK_FRAGMENT_WINDOW;
+    heard_from = timestamp - 0.05;
 
     if (software && audio_index < 0) {
       ReadResult result;
