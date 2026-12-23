@@ -2647,6 +2647,7 @@ public:
               avio_flush(output_format_context->pb);
               av_write_trailer(output_format_context);
               output_finalized = true;
+              frag_open = false;
             }
             finished = true;
             break;

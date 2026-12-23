@@ -928,6 +928,20 @@ test.describe('sound alone', () => {
     expect(durations.length).toBeLessThan(20)
   })
 
+  test('is still over in a read after its end', async ({ page }) => {
+    await open(page)
+    expect(await page.evaluate(async () => {
+      const film = await window.harness.software('h264-aac.mkv', { video: 'none' })
+      try {
+        await film.init()
+        await film.seek(58)
+        while (!(await film.read()).finished);
+        const { finished, data } = await film.read()
+        return { finished, bytes: data.byteLength }
+      } finally { await film.destroy() }
+    })).toEqual({ finished: true, bytes: 0 })
+  })
+
   test('needs a sound mp4 can carry or this build can decode, not such a video', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(async () => {
