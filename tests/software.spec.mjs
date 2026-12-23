@@ -537,10 +537,16 @@ for (const [name, count] of [['flash.flv', 60], ['raw.264', 30]]) {
   })
 }
 
-test('a jump to the start shows the first picture, also where others are stored before their time', async ({ page }) => {
-  const first = await page.evaluate(() => Promise.all(['hevc-aac.ts', 'clock-again.ts'].map(async name =>
-    (await window.harness.follow(name, { seek: 0, first: true })).pictures[0].ptsMs)))
-  expect(first).toEqual([0, 0])
+test('a film begins with its first picture, also after a jump and where others are stored before their time', async ({ page }) => {
+  const first = await page.evaluate(() => Promise.all(['hevc-aac.ts', 'clock-again.ts', 'from-zero.ts'].flatMap(name => [undefined, 0].map(async seek =>
+    (await window.harness.follow(name, { seek, first: true })).pictures[0].ptsMs))))
+  expect(first).toEqual([0, 0, 0, 0, 0, 0])
+})
+
+test('a film that was trimmed without encoding begins where it was cut', async ({ page }) => {
+  const [whole, trimmed] = await page.evaluate(() => Promise.all(['h264-bframes-aac.mkv', 'trimmed.mp4'].map(async name =>
+    (await window.harness.follow(name, {})).pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256]))))
+  expect(trimmed).toEqual(whole.filter(([ms]) => ms >= 9_000).map(([ms, sha256]) => [ms - 9_000, sha256]))
 })
 
 test('the last picture comes even when the sound goes on after it, also after a seek there', async ({ page }) => {

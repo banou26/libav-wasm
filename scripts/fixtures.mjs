@@ -432,6 +432,21 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-output_ts_offset', '95440'],
   },
   {
+    name: 'from-zero.ts',
+    why: 'its first picture is at 0, so it is stored before that',
+    seconds: 4,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-copyts', '-avoid_negative_ts', 'disabled', '-muxdelay', '0', '-muxpreload', '0'],
+  },
+  {
+    name: 'trimmed.mp4',
+    why: 'cut at 9 s without encoding: the pictures since the keyframe at 0 are in it, and an edit list hides them',
+    seconds: 11,
+    inputs: ['-ss', '9', '-i', join(FIXTURE_DIR, 'h264-bframes-aac.mkv')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy', '-movflags', '+frag_keyframe+empty_moov+delay_moov'],
+  },
+  {
     name: 'flash.flv',
     why: 'the sound starts 25 ms before the picture, and FFmpeg refuses to go to a time before the first picture of an flv',
     seconds: 6,

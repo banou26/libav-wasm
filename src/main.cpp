@@ -1316,7 +1316,7 @@ public:
 
     if (video_stream_index >= 0) {
       AVStream* chosen = input_format_context->streams[video_stream_index];
-      start_time_offset = chosen->start_time != AV_NOPTS_VALUE
+      start_time_offset = chosen->start_time != AV_NOPTS_VALUE && (chosen->start_time > 0 || chosen->pts_wrap_bits == 33)
         ? av_rescale_q(chosen->start_time, chosen->time_base, AV_TIME_BASE_Q)
         : 0;
     }
