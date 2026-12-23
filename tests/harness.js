@@ -256,11 +256,14 @@ window.harness = {
       const init = await remuxer.init()
       const state = { tracks: new Map(), defaults: new Map(), editLists: 0, samples: { video: [], audio: [] }, videoFragments: [] }
       readMp4(state, init.data, target === undefined)
-      const durations = []
+      const offset = init.timestampOffset ?? 0
+      const durations = [], audioFragments = []
       const take = (chunk) => {
         if (!chunk.data?.byteLength) return
+        const before = state.samples.audio.length
         readMp4(state, chunk.data, true)
         durations.push(chunk.duration)
+        audioFragments.push(state.samples.audio.slice(before).map((time) => time + offset))
       }
       if (track) await remuxer.setAudioStreamIndex(track)
       if (target !== undefined) take(await remuxer.seek(target))
@@ -269,7 +272,6 @@ window.harness = {
         take(chunk)
         if (chunk.finished) break
       }
-      const offset = init.timestampOffset ?? 0
       return {
         timestampOffset: init.timestampOffset,
         output: init.info.output,
@@ -279,6 +281,7 @@ window.harness = {
         video: state.samples.video.map((time) => time + offset),
         videoFragments: state.videoFragments.map((fragment) => fragment.map((time) => time + offset)),
         audio: state.samples.audio.map((time) => time + offset),
+        audioFragments,
         audioStart: state.audioStart,
       }
     } finally { await remuxer.destroy() }

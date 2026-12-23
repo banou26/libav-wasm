@@ -966,6 +966,27 @@ for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv', 'hole-opus.
   })
 }
 
+const gapsIn = (times) => times.slice(1).map((time, i) => [times[i], time]).filter(([before, after]) => after - before > 0.1)
+
+// passed through, and converted
+for (const [name, end, back] of [['joined-aac.mkv', 3.5, 14.5], ['joined-mp3.mkv', 4, 704]]) {
+  test(`the gap between two recordings in one file stays empty (${name})`, async ({ page }) => {
+    await open(page)
+    const { audio, videoFragments, audioFragments } = await page.evaluate((name) => window.harness.timeline(name, { reads: 100 }), name)
+    expect(gapsIn(audio)).toEqual([[expect.closeTo(end, 1), expect.closeTo(back, 1)]])
+    // a player knows it by a packet of each track that lasts into it, in one piece or in two in a row
+    const behind = videoFragments.findIndex(([first]) => first > 13)
+    expect(audioFragments[behind][0], 'the last sound before the gap').toBeLessThan(end)
+  })
+}
+
+test('there is silence before the sound of a second recording that starts long after its picture', async ({ page }) => {
+  await open(page)
+  const { audio } = await page.evaluate(() => window.harness.timeline('joined-late.mkv', { reads: 100 }))
+  expect(gapsIn(audio)).toEqual([])
+  expect(audio.at(-1)).toBeCloseTo(20, 1)
+})
+
 test('a film whose sound starts late begins with silence', async ({ page }) => {
   await open(page)
   // it is known once a second of the sound has come

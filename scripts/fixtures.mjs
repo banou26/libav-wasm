@@ -441,6 +441,25 @@ export const FIXTURES = [
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame', '-bsf:a', "noise=drop='between(pts*tb,5,45)'"],
   },
+  ...[
+    ['joined-aac.mkv', 14.5, 'two recordings in one file: no picture from 4 to 14 s, and no sound from a little before to a little after'],
+    ['joined-late.mkv', 17, 'the same, but the sound of the second one starts 3 s after its picture'],
+  ].map(([name, back, why]) => ({
+    name,
+    why,
+    seconds: 20,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-bsf:v', "noise=drop='between(pts*tb,4,13.99)'",
+      '-c:a', 'aac', '-bsf:a', `noise=drop='between(pts*tb,3.5,${back})'`],
+  })),
+  {
+    name: 'joined-mp3.mkv',
+    why: 'two recordings in one file, whose clock jumps from 4 to 704 s',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-bsf:v', "setts=ts='TS+gte(TS*TB,4)*700/TB'",
+      '-c:a', 'libmp3lame', '-bsf:a', "setts=ts='TS+gte(TS*TB,4)*700/TB'"],
+  },
   {
     name: 'two-layouts.mkv',
     why: 'the second track has another layout and rate than the init segment, which stays that of the first',

@@ -468,6 +468,14 @@ public:
   static constexpr double LONGEST_HOLE = 600;
   /** What follows a hole waits until this many seconds of sound agree that it is one. A packet with a wrong time is none. */
   static constexpr double HOLE_PROOF = 1;
+  /**
+   * Sound and pictures that break off together, and are back together more than this many seconds later: two recordings were joined, and
+   * the clock jumps between them. Nothing has to stay in time there, so the gap stays empty, for a player to go over. It knows the gap by
+   * a packet of each track that lasts as long, in one piece or in two that follow each other.
+   */
+  static constexpr double JOIN = 3;
+  /** The last stretch of that length without a picture, and the newest picture so far, in seconds of the content. */
+  double unseen_from = 0, unseen_until = 0, newest_picture = -INFINITY;
   std::deque<Packet> waiting_audio;
   /** Where the sound written so far ends by its length, in seconds of the content. INFINITY before the first of it. */
   double audio_end = INFINITY;
@@ -1781,6 +1789,8 @@ public:
     av_packet_free(&pending_audio);
     waiting_audio.clear();
     audio_end = INFINITY;
+    unseen_until = 0;
+    newest_picture = -INFINITY;
     after_copied_audio = false;
     frag_closed = false;
     closed_pts = 0;
@@ -1863,6 +1873,7 @@ public:
         if (ret == AVERROR(EAGAIN)) continue;
         if (ret == AVERROR_EOF) demux_eof = true;
         if (ret < 0) return ret;
+        note_picture(pkt.get());
         if (const double time = pkt->stream_index == video_stream_index ? packet_ms(pkt.get()) : INFINITY; time < INFINITY) {
           // The packets of a film without a frame rate, as browsers record, all say that they last a millisecond.
           if (newest_ms > -INFINITY) step += (max(0.0, time - newest_ms) - step) / 64;
@@ -1899,6 +1910,17 @@ public:
     const int64_t time = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
     if (time == AV_NOPTS_VALUE) return INFINITY;
     return content_seconds(time, input_format_context->streams[video_stream_index]->time_base) * 1000;
+  }
+
+  /** Of a packet as the input hands it out, before `to_content_time()`. */
+  void note_picture(const AVPacket* pkt) {
+    const double time = pkt->stream_index == video_stream_index ? packet_ms(pkt) / 1000 : INFINITY;
+    if (time == INFINITY) return;
+    if (time - newest_picture > JOIN) {
+      unseen_from = newest_picture;
+      unseen_until = time;
+    }
+    newest_picture = max(newest_picture, time);
   }
 
   /**
@@ -2631,13 +2653,24 @@ public:
       end += audio_length(pkt.get());
     }
     const bool wma = !strncmp(avcodec_get_name(input_format_context->streams[audio_index]->codecpar->codec_id), "wma", 3);
-    return hole > (wma ? SHORTEST_WMA_HOLE : SHORTEST_HOLE) && hole < LONGEST_HOLE ? hole : 0;
+    return hole > (wma ? SHORTEST_WMA_HOLE : SHORTEST_HOLE) && (hole < LONGEST_HOLE || is_join(hole)) ? hole : 0;
+  }
+
+  /** The pictures may go on without sound for as long before the gap. Behind it the sound has to come in the first piece. */
+  bool is_join(double hole) const {
+    const double end = audio_end == INFINITY ? heard_from : audio_end, back = end + hole;
+    return min(back, unseen_until) - max(end, unseen_from) > JOIN && unseen_from - end < JOIN && back - unseen_until < FRAGMENT_SECONDS;
   }
 
   void write_audio(bool at_end = false) {
     while (!waiting_audio.empty()) {
       AVStream* out_stream = output_format_context->streams[streams_list[audio_index]];
       if (const double hole = hole_in_audio(); hole && !(at_end && waiting_audio.size() == 1)) {
+        if (is_join(hole)) {
+          (audio_end == INFINITY ? heard_from : audio_end) += hole;
+          if (audio_pts_initialized) next_audio_pts += llround(hole * audio_avcc->sample_rate);
+          continue;
+        }
         const double waited = audio_time(waiting_audio.back().get()) - audio_time(waiting_audio.front().get());
         if (waited < HOLE_PROOF && !at_end) return;
         // the worker answers nothing while it encodes, so a long hole is filled a second at a time, with each packet after it
@@ -2842,6 +2875,7 @@ public:
         }
 
         AVStream* in_stream  = input_format_context->streams[packet->stream_index];
+        note_picture(packet);
         to_content_time(packet);
 
         if (in_stream->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
