@@ -53,11 +53,12 @@ const TWO_EDITIONS = [
 ]
 
 /** Four 10-bit gray bands: PQ codes for 0, 100, 203 and 1000 nits, tagged BT.2020 PQ. */
-const pqBands = [
-  '-filter:v', "format=yuv420p10le,geq=lum='if(lt(X,W/4),64,if(lt(X,W/2),509,if(lt(X,3*W/4),573,723)))':cb=512:cr=512,"
+const pqBandsAlong = (at) => [
+  '-filter:v', `format=yuv420p10le,geq=lum='if(lt(${at},1/4),64,if(lt(${at},1/2),509,if(lt(${at},3/4),573,723)))':cb=512:cr=512,`
     + 'setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv',
   '-g', String(GOP), '-pix_fmt', 'yuv420p10le',
 ]
+const pqBands = pqBandsAlong('X/W')
 
 /** Quarters of red, lime, blue and yellow, clockwise from the top left, which say how a picture is turned. */
 const quarters = "geq=r='255*lt(X,W/2)':g='255*mod(gte(X,W/2)+gte(Y,H/2),2)':b='255*gte(X,W/2)*gte(Y,H/2)'"
@@ -376,6 +377,13 @@ export const FIXTURES = [
     seconds: 6,
     inputs: inputs(),
     args: [...pqBands, '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none:colorprim=9:transfer=16:colormatrix=9:range=limited', '-crf', '10', '-c:a', 'aac'],
+  },
+  {
+    name: 'hevc-pq-phone.mp4',
+    why: 'swscale rounds coarsely for an even width, which a turned preview has, and the HDR curve makes a darker picture of it',
+    seconds: 2,
+    inputs: ['-noautorotate', '-display_rotation', '90', ...inputs('320x180')],
+    args: [...pqBandsAlong('Y/H'), '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none:colorprim=9:transfer=16:colormatrix=9:range=limited', '-crf', '10', '-tag:v', 'hvc1', '-c:a', 'aac'],
   },
   {
     name: 'vp9-pq.webm',

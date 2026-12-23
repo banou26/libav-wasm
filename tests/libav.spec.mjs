@@ -953,13 +953,15 @@ test.describe('thumbnails', () => {
   }
 
   // Firefox draws the codes as they are, and a browser without VideoFrame cannot be asked: BT.2390 puts 203 nits at 229
-  test('an HDR keyframe is converted here where the browser does not', async ({ page }) => {
-    await open(page)
-    const { shots } = await page.evaluate(
-      (row) => window.harness.thumbnails('hevc-pq.mkv', [2], { row, workerUrl: '/no-webcodecs-worker.js' }), HDR_BANDS,
-    )
-    expectBands(shots[0], [0, 187, 229, 255])
-  })
+  for (const [name, time] of [['hevc-pq.mkv', 2], ['hevc-pq-phone.mp4', 1]]) {
+    test(`an HDR keyframe is converted here where the browser does not: ${name}`, async ({ page }) => {
+      await open(page)
+      const { shots } = await page.evaluate(
+        ([n, t, row]) => window.harness.thumbnails(n, [t], { row, workerUrl: '/no-webcodecs-worker.js' }), [name, time, HDR_BANDS],
+      )
+      expectBands(shots[0], [0, 187, 229, 255])
+    })
+  }
 
   test('an HDR file opens, and gets converted previews, where VideoFrame does not know the HDR names', async ({ page }) => {
     await open(page)

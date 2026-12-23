@@ -2056,7 +2056,8 @@ public:
 
     thumbnail_sws = sws_getCachedContext(
       thumbnail_sws, frame->width, frame->height, (AVPixelFormat)frame->format,
-      out_width, out_height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr
+      // for an odd width it is this exact anyway
+      out_width, out_height, AV_PIX_FMT_RGBA, SWS_BILINEAR | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT, nullptr, nullptr, nullptr
     );
 
     if (!thumbnail_sws) {
