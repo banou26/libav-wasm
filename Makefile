@@ -65,7 +65,7 @@ COMMON = --bind \
 	-s MODULARIZE=1 \
 	-lavcodec -lavformat -lswresample -lswscale -lavutil $(wildcard $(PREFIX)/lib/libdav1d.a) -lm
 
-SOURCES = src/main.cpp Makefile $(FFMPEG_LIBS)
+SOURCES = src/main.cpp Makefile scripts/whole-vectors.mjs $(FFMPEG_LIBS)
 
 dist/libav.js: $(SOURCES)
 	mkdir -p dist && \
@@ -74,7 +74,8 @@ dist/libav.js: $(SOURCES)
 	-s ASYNCIFY_REMOVE="[$(ASYNCIFY_REMOVE)]" \
 	-fexceptions \
 	-o dist/libav.js \
-	src/main.cpp
+	src/main.cpp && \
+	node scripts/whole-vectors.mjs dist/libav.wasm
 
 dist/libav-jspi.js: $(SOURCES)
 	mkdir -p dist && \
@@ -84,4 +85,5 @@ dist/libav-jspi.js: $(SOURCES)
 	-s EXPORT_EXCEPTION_HANDLING_HELPERS \
 	-DLIBAV_JSPI \
 	-o dist/libav-jspi.js \
-	src/main.cpp
+	src/main.cpp && \
+	node scripts/whole-vectors.mjs dist/libav-jspi.wasm
