@@ -1315,7 +1315,7 @@ public:
 
     if (video_stream_index >= 0) {
       AVStream* chosen = input_format_context->streams[video_stream_index];
-      start_time_offset = chosen->start_time != AV_NOPTS_VALUE && chosen->start_time > 0
+      start_time_offset = chosen->start_time != AV_NOPTS_VALUE
         ? av_rescale_q(chosen->start_time, chosen->time_base, AV_TIME_BASE_Q)
         : 0;
     }
@@ -1323,6 +1323,14 @@ public:
 
   int64_t offset_in(AVRational time_base) {
     return start_time_offset ? av_rescale_q(start_time_offset, AV_TIME_BASE_Q, time_base) : 0;
+  }
+
+  // The clock of a transport stream starts again after 26.5 hours, and a recording over that moment starts below 0. B-pictures
+  // are stored before their time, hence the second.
+  int seek_to_start() {
+    const int64_t start = start_time_offset < 0 ? start_time_offset - AV_TIME_BASE : 0;
+    const auto base = input_format_context->streams[video_stream_index]->time_base;
+    return av_seek_frame(input_format_context, video_stream_index, av_rescale_q(start, AV_TIME_BASE_Q, base), AVSEEK_FLAG_BACKWARD);
   }
 
   // a timestamp read straight off a packet or an index entry, as seconds from the start of the content
@@ -1555,7 +1563,7 @@ public:
     // configuration once, so it carries straight on from a clean queue; only the packets it consumed
     // above have to be read a second time.
     av_bsf_flush(audio_bsf);
-    av_seek_frame(input_format_context, -1, 0, AVSEEK_FLAG_BACKWARD);
+    seek_to_start();
   }
 
   // aac_adtstoasc emits exactly one packet for every packet it is given, so this stays a substitution
@@ -2207,7 +2215,7 @@ public:
     result.video_info = video_info();
 
     // seeking to the start is what makes lavf populate the seeking cues this walks
-    av_seek_frame(input_format_context, video_stream_index, 0, AVSEEK_FLAG_BACKWARD);
+    seek_to_start();
 
     AVStream* in_stream = input_format_context->streams[video_stream_index];
     int nb_entries = avformat_index_get_entries_count(in_stream);
@@ -2301,7 +2309,7 @@ public:
     }
 
     // this is needed to load the seeking cues / indexes
-    int ret = av_seek_frame(input_format_context, video_stream_index, 0, AVSEEK_FLAG_BACKWARD);
+    seek_to_start();
 
     AVStream* in_stream = input_format_context->streams[video_stream_index];
     AVCodecParameters* in_codecpar = in_stream->codecpar;

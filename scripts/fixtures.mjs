@@ -373,6 +373,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-bsf:a', "setts=ts='TS+between(TS*TB,5,5.5)*(5.5-TS*TB)*0.8/TB'"],
   },
   {
+    name: 'clock-again.ts',
+    why: 'the clock of a transport stream has 33 bits, and it starts again 2.3 s into this one',
+    seconds: 8,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-output_ts_offset', '95440'],
+  },
+  {
     name: 'news-film-news.ts',
     why: 'the aac goes from stereo to 5.1 and back, which a transport stream may do and an init segment cannot say',
     seconds: 4,

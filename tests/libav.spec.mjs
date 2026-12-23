@@ -810,6 +810,16 @@ test.describe('the timeline', () => {
     })
   }
 
+  test('a recording is whole when its clock starts again on the way', async ({ page }) => {
+    await open(page)
+    const { video, audio } = await page.evaluate(() => window.harness.timeline('clock-again.ts', { reads: 100 }))
+    const { pictures } = await page.evaluate(() => window.harness.follow('clock-again.ts', {}))
+    const times = Array.from({ length: 80 }, (_, i) => i * 100)
+    expect(video.map((time) => Math.round(time * 1000)).toSorted((a, b) => a - b)).toEqual(times)
+    expect(pictures.map(({ ptsMs }) => ptsMs)).toEqual(times)
+    expect([audio[0], audio.at(-1)]).toEqual([expect.closeTo(0, 1), expect.closeTo(8, 1)])
+  })
+
   /**
    * Length-cut fragments must not split a B-frame reorder group across two moofs, nor shift the first
    * sample of a fragment onto the container's truncated packet duration. Splitting a reorder group makes a fragment
