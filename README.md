@@ -28,11 +28,14 @@ own, at load and after every seek, with no edit list: the 10 s keeps a B-frame s
 audio track's priming, which come before 0, from being negative, and `init()` hands back the `timestampOffset` that
 takes it off again.
 
-A film that was cut off, as an unfinished download is, plays to its last whole picture. Where sound is missing, for up to
-ten minutes, there is silence, so what comes after it keeps its time. Sound in AVI, and FLAC, AC-3, E-AC-3 and surround
-Opus that pass through, are left as they are. AAC whose layout or rate changes on the way, as in a TV recording or with
-another track, is converted from there on to what the init segment says. `readVideo()` leaves out the pictures that are too
-damaged to decode, and rejects when there are more than 300 of them before the first good one, or no good one at all.
+A film that was cut off, as an unfinished download is, plays to its last whole picture in mp4, Matroska, WebM, MPEG-TS, AVI,
+FLV and Ogg. In other formats (.vob, .mpg, .wmv, .nut, raw streams) the last picture can be an incomplete one. Where sound is
+missing, for up to ten minutes, there is silence, so what comes after it keeps its time, also after a seek into the gap. Sound
+in AVI, and FLAC, AC-3, E-AC-3 and surround Opus that pass through, are left as they are. AAC whose layout or rate changes on
+the way, as in a TV recording or with another track, is converted from there on to what the init segment says. A seek behind
+such a change finds it in transport streams only, the one format that names it in every frame. `readVideo()` leaves out the
+pictures that are too damaged to decode, and rejects when there are more than 300 of them before the first good one, or no
+good one at all.
 
 ## Usage
 
