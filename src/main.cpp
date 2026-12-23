@@ -1751,8 +1751,12 @@ public:
     const double pace = cost / step;
     size_t dropped = 0;
     const bool look = !jumped && behind * pace > LATE_MS;
+    // reading takes time, going through what has been read next to none
+    const auto* input = input_format_context->pb;
+    const int64_t bytes = input->bytes_read;
     for (size_t i = 1; look; ++i) {
-      while (i >= queue.size() && emscripten_get_now() - started < BUSY_MS && (ret = queue_packet(4 * QUEUE_BYTES)) >= 0);
+      while (i >= queue.size() && (input->bytes_read == bytes || emscripten_get_now() - started < BUSY_MS) &&
+             (ret = queue_packet(4 * QUEUE_BYTES)) >= 0);
       // the packets after one that sets up the decoder anew need it
       if (i >= queue.size() || av_packet_get_side_data(queue[i - 1].get(), AV_PKT_DATA_NEW_EXTRADATA, nullptr)) break;
       const double ahead = packet_ms(queue[i].get()) - from_ms;

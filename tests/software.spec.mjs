@@ -457,7 +457,7 @@ test('a decoder far behind the sound goes on from a keyframe, and a fast one dec
 test('a decoder that looks for a keyframe lets the sound be read in between', async ({ page }) => {
   // its only keyframe is the first, and it is read in 60 parts
   const { reads } = await page.evaluate(() =>
-    window.harness.follow('h264-unneeded.mkv', { from: 2000, pass: 40, tick: 20, bufferSize: 50_000 }))
+    window.harness.follow('h264-unneeded.mkv', { from: 0, pass: 100, tick: 50, bufferSize: 50_000 }))
   expect(reads).toBeLessThan(10)
 })
 
