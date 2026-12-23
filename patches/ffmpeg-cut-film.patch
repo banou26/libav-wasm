@@ -1,0 +1,61 @@
+A film that was cut off, as an unfinished download is or a recording that stopped, ends in the middle of a
+packet. FFmpeg hands that packet out, and a browser then ends with an error in place of the film. A packet
+that is corrupt where the file ends is left out. AVFMT_FLAG_DISCARD_CORRUPT would leave out more: every
+packet of a transport stream that lost a part in the middle of the film, which decoders get over.
+A picture in a transport stream mostly has no length, so nothing says that it is cut off. It is when its last
+TS packet is not filled up. One in 184 pictures fits exactly, so that counts only where the film ends in it,
+or where the streams are mixed packet by packet, as in a broadcast, and it can end in any of them.
+Still the case in FFmpeg 9.1.
+
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -576,7 +576,7 @@
+                "Packet corrupt (stream = %d, dts = %s)%s.\n",
+                pkt->stream_index, av_ts2str(pkt->dts),
+                s->flags & AVFMT_FLAG_DISCARD_CORRUPT ? ", dropping it" : "");
+-        if (s->flags & AVFMT_FLAG_DISCARD_CORRUPT) {
++        if (s->flags & AVFMT_FLAG_DISCARD_CORRUPT || (s->pb && s->pb->eof_reached)) {
+             av_packet_unref(pkt);
+             return 1;
+         }
+--- a/libavformat/mpegts.c
++++ b/libavformat/mpegts.c
+@@ -154,6 +154,8 @@
+     AVPacket *pkt;
+     /** to detect seek */
+     int64_t last_pos;
++    /** PID of the last packet with PES data, and whether such packets came in between those of another PES packet */
++    int pes_pid, interleaved;
+ 
+     int skip_changes;
+     int skip_clear;
+@@ -262,6 +264,7 @@
+     /* used to get the format */
+     int data_index;
+     int flags; /**< copied to the AVPacket flags */
++    int filled; /**< whether the last TS packet was filled up, as only the last one of a PES packet is */
+     int PES_packet_length;
+     int pes_header_size;
+     int extended_stream_id;
+@@ -2890,6 +2893,11 @@
+         int ret;
+         // Note: The position here points actually behind the current packet.
+         if (tss->type == MPEGTS_PES) {
++            PESContext *pc = tss->u.pes_filter.opaque;
++            pc->filled = has_adaptation && (!packet[4] || !packet[5] || p[-1] == 0xff);
++            if (!is_start && pc->state == MPEGTS_PAYLOAD && ts->pes_pid != pid)
++                ts->interleaved = 1;
++            ts->pes_pid = pid;
+             if ((ret = tss->u.pes_filter.pes_cb(tss, p, p_end - p, is_start,
+                                                 pos - ts->raw_packet_size)) < 0)
+                 return ret;
+@@ -3271,6 +3279,9 @@
+             if (ts->pids[i] && ts->pids[i]->type == MPEGTS_PES) {
+                 PESContext *pes = ts->pids[i]->u.pes_filter.opaque;
+                 if (pes->state == MPEGTS_PAYLOAD && pes->data_index > 0) {
++                    if (!pes->PES_packet_length && !pes->filled &&
++                        (ts->interleaved || ts->pes_pid == pes->pid))
++                        pes->flags |= AV_PKT_FLAG_CORRUPT;
+                     ret = new_pes_packet(pes, pkt);
+                     if (ret < 0)
+                         return ret;

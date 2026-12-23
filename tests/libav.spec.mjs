@@ -849,6 +849,33 @@ test.describe('the timeline', () => {
   })
 })
 
+// FFmpeg hands out the first half of the packet that a file ends in
+test.describe('a download that is not finished', () => {
+  for (const name of ['front.mp4', 'fragments.mp4', 'h264-aac.flv', 'h264-aac.ts']) {
+    test(`plays to its last whole picture and its last whole sound (${name})`, async ({ page }) => {
+      await open(page)
+      const { stdout } = await promisify(execFile)('ffprobe', ['-v', 'error', '-show_entries', 'packet=codec_type,pos,size', '-of', 'json', join(FIXTURE_DIR, name)])
+      const { packets } = JSON.parse(stdout)
+      const read = (options) => page.evaluate(([name, options]) => window.harness.timeline(name, options), [name, { ...options, reads: 1000 }])
+      const pictures = async (end) => (await page.evaluate(([name, end]) => window.harness.follow(name, { end }), [name, end]))
+        .pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256])
+      const whole = await read()
+      const wholePictures = await pictures()
+      for (const [kind, modes] of [['video', ['passthrough']], ['audio', ['passthrough', 'software', 'none']]]) {
+        const own = packets.filter(({ codec_type }) => codec_type === kind)
+        const cut = own.findIndex(({ pos, size }, i) => i >= own.length / 2 && pos && size > 100)
+        // mpegts packs many frames of sound into one packet, and only the first of them has a position
+        const next = own.findIndex(({ pos }, i) => i > cut && pos)
+        // late in the packet, since the picture is just longer than one of the 188 byte pieces of mpegts
+        const end = Number(own[cut].pos) + own.slice(cut, next).reduce((sum, { size }) => sum + size * 0.8, 0)
+        // counted from the end: the priming of an mp4's sound is a packet that is not written
+        for (const video of modes) expect((await read({ video, end }))[kind], `${kind}, video: '${video}'`).toEqual(whole[kind].slice(0, cut - own.length))
+        if (kind === 'video') expect(await pictures(end)).toEqual(wholePictures.slice(0, cut - own.length))
+      }
+    })
+  }
+})
+
 test.describe('sound alone', () => {
   // a caller that only listens has to get the sound of a full remux, every packet at the same time
   for (const [label, name, options] of [

@@ -28,6 +28,8 @@ own, at load and after every seek, with no edit list: the 10 s keeps a B-frame s
 audio track's priming, which come before 0, from being negative, and `init()` hands back the `timestampOffset` that
 takes it off again.
 
+A film that was cut off, as an unfinished download is, plays to its last whole picture.
+
 ## Usage
 
 ```ts

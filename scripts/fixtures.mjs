@@ -350,6 +350,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-output_ts_offset', '600'],
     inputs: inputs(),
   },
+  ...[['front.mp4', '-movflags', '+faststart'], ['fragments.mp4', '-movflags', '+frag_keyframe+empty_moov'], ['h264-aac.flv']].map(([name, ...options]) => ({
+    name,
+    why: 'a download that is not finished ends in the middle of a picture, and these play without their end',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', ...options],
+  })),
   {
     name: 'hevc-aac.ts',
     why: 'the hevc profile_tier_level has to be read out of an Annex-B SPS, emulation prevention and all',

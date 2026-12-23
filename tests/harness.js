@@ -1,14 +1,15 @@
 import { makeRemuxer, makeThumbnailer, supportedAudioCodecs } from '/build/index.js'
 
-const sourceFor = async (name) => {
+/** `end` leaves out what comes after that many bytes, as in a download that is not finished */
+const sourceFor = async (name, end = Infinity) => {
   const { length } = await (await fetch(`/size?name=${encodeURIComponent(name)}`)).json()
   const read = async (offset, size) => {
     const res = await fetch(`/media?name=${encodeURIComponent(name)}`, {
-      headers: { range: `bytes=${offset}-${offset + size - 1}` },
+      headers: { range: `bytes=${offset}-${Math.min(offset + size, end) - 1}` },
     })
     return res.arrayBuffer()
   }
-  return { length, read }
+  return { length: Math.min(length, end), read }
 }
 
 // `?nojspi=1` swaps the DEFAULT worker for the shim that blanks WebAssembly.Suspending, which is how the
@@ -186,8 +187,8 @@ const readMp4 = (state, buffer, collect) => {
 }
 
 window.harness = {
-  async software(name, options = {}) {
-    const { length, read } = await sourceFor(name)
+  async software(name, { end, ...options } = {}) {
+    const { length, read } = await sourceFor(name, end)
     return makeRemuxer({ ...common(length, read), video: 'software', ...options })
   },
 
@@ -247,8 +248,8 @@ window.harness = {
    * Where the bytes put each sample, with the init segment's `timestampOffset` added as a SourceBuffer would: from
    * the start of the file, or from a seek to `target`, over that call and `reads` more.
    */
-  async timeline(name, { target, reads = 2, audioCodecs, video } = {}) {
-    const { length, read } = await sourceFor(name)
+  async timeline(name, { target, reads = 2, audioCodecs, video, end } = {}) {
+    const { length, read } = await sourceFor(name, end)
     const remuxer = await makeRemuxer({ ...common(length, read), ...(audioCodecs ? { audioCodecs } : {}), ...(video ? { video } : {}) })
     try {
       const init = await remuxer.init()
