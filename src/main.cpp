@@ -1744,7 +1744,8 @@ public:
   int catch_up(double from_ms, double started) {
     auto& queue = video_packets.packets;
     int ret = 0;
-    while (newest_ms < from_ms && (ret = queue_packet()) >= 0);
+    // up to a seek target as well, since only the end of the film tells that it lies behind the last picture
+    while (newest_ms < max(from_ms, seek_ms) && (ret = queue_packet()) >= 0);
     double behind = queue.empty() ? 0 : from_ms - packet_ms(queue.front().get());
     // milliseconds of work for a millisecond of film
     const double pace = cost / step;

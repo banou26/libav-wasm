@@ -516,11 +516,12 @@ test('a seek to the very time of a picture hands out that one, also when no othe
 })
 
 test('the last picture comes even when the sound goes on after it, also after a seek there', async ({ page }) => {
-  const [end, sought, plain] = await page.evaluate(() => Promise.all([
-    { from: 60000 }, { from: 60000, seek: 19.99 }, { seek: 19.99 },
+  const [end, sought, paused, plain] = await page.evaluate(() => Promise.all([
+    { from: 60000 }, { from: 60000, seek: 19.99 }, { from: -1e9, seek: 19.99 }, { seek: 19.99 },
   ].map(async options => (await window.harness.follow('h264-bframes-aac.mkv', options)).pictures.map(({ ptsMs }) => ptsMs))))
   expect(end.at(-1)).toBe(19978)
   expect(sought).toEqual([19978])
+  expect(paused).toEqual([19978])
   expect(plain).toEqual([])
 })
 
