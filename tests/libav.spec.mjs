@@ -861,7 +861,7 @@ test.describe('the timeline', () => {
 
 // FFmpeg hands out the first half of the packet that a file ends in
 test.describe('a download that is not finished', () => {
-  for (const name of ['front.mp4', 'fragments.mp4', 'h264-aac.flv', 'h264-aac.ts']) {
+  for (const name of ['front.mp4', 'fragments.mp4', 'h264-aac.flv', 'h264-aac.ts', 'large-pictures.ts']) {
     test(`plays to its last whole picture and its last whole sound (${name})`, async ({ page }) => {
       await open(page)
       const { stdout } = await promisify(execFile)('ffprobe', ['-v', 'error', '-show_entries', 'packet=codec_type,pos,size', '-of', 'json', join(FIXTURE_DIR, name)])

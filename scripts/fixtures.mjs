@@ -359,6 +359,13 @@ export const FIXTURES = [
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
+  {
+    name: 'large-pictures.ts',
+    why: 'FFmpeg hands out the first 200 KB of a picture before it has read the rest, which can be missing',
+    seconds: 1,
+    inputs: inputs('480x360'),
+    args: ['-vf', 'noise=alls=100:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '5', '-qp', '1', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
   ...[['front.mp4', '-movflags', '+faststart'], ['fragments.mp4', '-movflags', '+frag_keyframe+empty_moov'], ['h264-aac.flv']].map(([name, ...options]) => ({
     name,
     why: 'a download that is not finished ends in the middle of a picture, and these play without their end',

@@ -5,6 +5,8 @@ packet of a transport stream that lost a part in the middle of the film, which d
 A picture in a transport stream mostly has no length, so nothing says that it is cut off. It is when its last
 TS packet is not filled up. One in 184 pictures fits exactly, so that counts only where the film ends in it,
 or where the streams are mixed packet by packet, as in a broadcast, and it can end in any of them.
+FFmpeg hands the first 200 KB of a larger picture to the parser before the rest is there. When the rest is cut off,
+the parser is closed, or it would hand that part out.
 Frames of AAC and AC-3 can run over the borders of packets. Their parser knows from the header of a frame how much of
 it is missing, and does not hand out the one that the file ends in.
 Still the case in FFmpeg 9.1.
@@ -22,7 +24,15 @@ Still the case in FFmpeg 9.1.
          }
 --- a/libavformat/mpegts.c
 +++ b/libavformat/mpegts.c
-@@ -154,6 +154,8 @@
+@@ -31,6 +31,7 @@
+ #include "libavutil/opt.h"
+ #include "libavutil/avassert.h"
+ #include "libavutil/dovi_meta.h"
++#include "libavcodec/avcodec.h"
+ #include "libavcodec/bytestream.h"
+ #include "libavcodec/defs.h"
+ #include "libavcodec/get_bits.h"
+@@ -154,6 +155,8 @@
      AVPacket *pkt;
      /** to detect seek */
      int64_t last_pos;
@@ -31,15 +41,32 @@ Still the case in FFmpeg 9.1.
  
      int skip_changes;
      int skip_clear;
-@@ -262,6 +264,7 @@
+@@ -262,6 +265,8 @@
      /* used to get the format */
      int data_index;
      int flags; /**< copied to the AVPacket flags */
 +    int filled; /**< whether the last TS packet was filled up, as only the last one of a PES packet is */
++    int split; /**< whether the first part of this PES packet was handed out already */
      int PES_packet_length;
      int pes_header_size;
      int extended_stream_id;
-@@ -2890,6 +2893,11 @@
+@@ -998,6 +1003,7 @@
+     pes->dts        = AV_NOPTS_VALUE;
+     pes->data_index = 0;
+     pes->flags      = 0;
++    pes->split      = 0;
+     av_buffer_unref(&pes->buffer);
+ }
+ 
+@@ -1389,6 +1395,7 @@
+                     ret = new_pes_packet(pes, ts->pkt);
+                     if (ret < 0)
+                         return ret;
++                    pes->split = !pes->PES_packet_length;
+                     pes->PES_packet_length = 0;
+                     max_packet_size = ts->max_packet_size;
+                     ts->stop_parse = 1;
+@@ -2890,6 +2897,11 @@
          int ret;
          // Note: The position here points actually behind the current packet.
          if (tss->type == MPEGTS_PES) {
@@ -51,13 +78,18 @@ Still the case in FFmpeg 9.1.
              if ((ret = tss->u.pes_filter.pes_cb(tss, p, p_end - p, is_start,
                                                  pos - ts->raw_packet_size)) < 0)
                  return ret;
-@@ -3271,6 +3279,9 @@
+@@ -3271,6 +3283,14 @@
              if (ts->pids[i] && ts->pids[i]->type == MPEGTS_PES) {
                  PESContext *pes = ts->pids[i]->u.pes_filter.opaque;
                  if (pes->state == MPEGTS_PAYLOAD && pes->data_index > 0) {
 +                    if (!pes->PES_packet_length && !pes->filled &&
-+                        (ts->interleaved || ts->pes_pid == pes->pid))
++                        (ts->interleaved || ts->pes_pid == pes->pid)) {
 +                        pes->flags |= AV_PKT_FLAG_CORRUPT;
++                        if (pes->split) {
++                            av_parser_close(ffstream(pes->st)->parser);
++                            ffstream(pes->st)->parser = NULL;
++                        }
++                    }
                      ret = new_pes_packet(pes, pkt);
                      if (ret < 0)
                          return ret;
