@@ -2655,6 +2655,7 @@ public:
     const uint32_t clamped_video_dts = total_clamped_video_dts;
 
     while (true) {
+      if (output_finalized) { finished = true; break; }
       if (sound_alone && frag_open && frag_seconds >= sound_fragment_seconds()) {
         if (av_interleaved_write_frame(output_format_context, nullptr) < 0 ||
             av_write_frame(output_format_context, nullptr) < 0)

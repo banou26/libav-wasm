@@ -895,6 +895,25 @@ test.describe('a download that is not finished', () => {
   }
 })
 
+test('a film that has ended is still over in the next read, also when damage has ended it before its time', async ({ page }) => {
+  await open(page)
+  expect(await page.evaluate(async () => {
+    const bytes = new Uint8Array(await (await fetch('/media?name=front.mp4')).arrayBuffer())
+    // the table of the places puts the 51st picture at the end of the file
+    const places = new TextDecoder('latin1').decode(bytes).indexOf('stco') + 12
+    new DataView(bytes.buffer).setUint32(places + 50 * 4, bytes.length)
+    const film = await window.harness.software('front.mp4', {
+      video: 'passthrough', read: async (offset, size) => bytes.slice(offset, offset + size).buffer,
+    })
+    try {
+      await film.init()
+      while (!(await film.read()).finished);
+      const { finished, data } = await film.read()
+      return { finished, bytes: data.byteLength }
+    } finally { await film.destroy() }
+  })).toEqual({ finished: true, bytes: 0 })
+})
+
 test('sound whose frames run over the borders of packets is copied', async ({ page }) => {
   await open(page)
   const { audio } = await sourcePackets('shifted-aac.ts')
