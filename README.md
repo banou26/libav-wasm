@@ -68,8 +68,9 @@ Otherwise check the codec string with `MediaSource.isTypeSupported`. Both initia
 `videoInfo` with the FFmpeg codec name, dimensions, bit depth, chroma, colour, fps,
 sample aspect ratio, rotation and duration in seconds. For example, Hi10P reports `h264` and 10 bits.
 `rotation` is how far the picture has to be turned clockwise to stand upright: 0, 90, 180 or 270 degrees.
-The mp4 output carries the turn and the sample aspect ratio, so a `<video>` applies both by itself. The
-pictures of `readVideo()` come as they are stored.
+The mp4 output carries the turn and the sample aspect ratio, and Chrome applies both. Safari leaves out the
+turn, and Firefox takes the shape of H.264 from the stream alone. The pictures of `readVideo()` come as they
+are stored.
 
 ```ts
 const session = await makeRemuxer({ ...options, video: 'software' })
