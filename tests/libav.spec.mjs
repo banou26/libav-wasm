@@ -885,6 +885,11 @@ for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv']) {
   })
 }
 
+test('sound that changes its layout on the way is heard to the end', async ({ page }) => {
+  await open(page)
+  expect(await page.evaluate(() => window.harness.heard('news-film-news.ts'))).toEqual({ seconds: expect.closeTo(12, 0), silence: [] })
+})
+
 test('sound whose clock runs ahead for a moment gets no silence', async ({ page }) => {
   await open(page)
   expect(await page.evaluate(() => window.harness.heard('stalled-times.mkv'))).toEqual({ seconds: expect.closeTo(10, 0), silence: [] })

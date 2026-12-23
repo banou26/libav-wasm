@@ -30,8 +30,9 @@ takes it off again.
 
 A film that was cut off, as an unfinished download is, plays to its last whole picture. Where sound is missing, for up to
 ten minutes, there is silence, so what comes after it keeps its time. FLAC, AC-3 and E-AC-3 that pass through are left as
-they are. `readVideo()` leaves out the pictures that are too damaged to decode, and rejects when there are more than 300 of
-them before the first good one.
+they are. AAC whose layout or rate changes on the way, as in a TV recording, is converted from there on to what the init
+segment says. `readVideo()` leaves out the pictures that are too damaged to decode, and rejects when there are more than
+300 of them before the first good one.
 
 ## Usage
 

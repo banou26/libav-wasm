@@ -9,7 +9,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
-import { mkdir, readFile, writeFile, readdir, stat } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, writeFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -118,7 +118,8 @@ const fieldCodedH264 = (seconds) => {
 }
 
 /**
- * Each entry names the bug it exists to catch. `strict` is for encoders ffmpeg marks experimental.
+ * Each entry names the bug it exists to catch. `strict` is for encoders ffmpeg marks experimental. `then` are the options of
+ * further parts of a transport stream, each as long as the first and joined to it.
  */
 export const FIXTURES = [
   {
@@ -370,6 +371,14 @@ export const FIXTURES = [
     seconds: 10,
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-bsf:a', "setts=ts='TS+between(TS*TB,5,5.5)*(5.5-TS*TB)*0.8/TB'"],
+  },
+  {
+    name: 'news-film-news.ts',
+    why: 'the aac goes from stereo to 5.1 and back, which a transport stream may do and an init segment cannot say',
+    seconds: 4,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2'],
+    then: [['-ac', '6'], []],
   },
   {
     name: 'damaged.avi',
@@ -661,7 +670,7 @@ ${chapters.map(([title, start], index) => `  <ChapterAtom><ChapterUID>${(edition
 
 /** the spec decides the bytes, so its hash decides whether a cached fixture is still valid */
 const specHash = (fixture) =>
-  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.layerHevc ? ['layerHevc'] : []), ...(fixture.stream ? [String(fixture.stream)] : []), ...(fixture.timePairs ? ['timePairs'] : []), ...(fixture.attachment ? [fixture.attachment] : [])])).digest('hex').slice(0, 16)
+  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.layerHevc ? ['layerHevc'] : []), ...(fixture.stream ? [String(fixture.stream)] : []), ...(fixture.timePairs ? ['timePairs'] : []), ...(fixture.attachment ? [fixture.attachment] : []), ...(fixture.then ? [fixture.then] : [])])).digest('hex').slice(0, 16)
 
 /** an element id keeps its length marker, a size drops it */
 const vint = (bytes, at, keepMarker) => {
@@ -800,6 +809,11 @@ const build = async (fixture) => {
   args.push(fixture.chapters ? plainPath : target)
 
   await run('ffmpeg', args, { maxBuffer: 64 * 1024 * 1024 })
+  for (const [i, options] of (fixture.then ?? []).entries()) {
+    const partPath = `${target}.then.ts`
+    await run('ffmpeg', [...args.slice(0, -1), ...options, '-output_ts_offset', String((i + 1) * fixture.seconds), partPath])
+    await appendFile(target, await readFile(partPath))
+  }
   if (fixture.chapters) {
     const chaptersPath = `${target}.chapters.xml`
     await writeFile(chaptersPath, chaptersXml(fixture.chapters, fixture.defaultEdition))
