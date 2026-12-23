@@ -380,6 +380,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'wmav2', '-bsf:a', "setts=ts='TS+gte(N,10)*0.15/TB'"],
   },
   {
+    name: 'short-opus.mkv',
+    why: 'Matroska counts milliseconds, and says that a packet of 2.5 ms lasts 2',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'libopus', '-frame_duration', '2.5', '-application', 'lowdelay'],
+  },
+  {
     name: 'clock-again.ts',
     why: 'the clock of a transport stream has 33 bits, and it starts again 2.3 s into this one',
     seconds: 8,

@@ -903,6 +903,7 @@ test('sound that changes its layout on the way is heard to the end', async ({ pa
 for (const [why, name] of [
   ['whose clock runs ahead for a moment', 'stalled-times.mkv'],
   ['that its decoder hands out late', 'late-wma.mkv'],
+  ['in packets of 2.5 ms', 'short-opus.mkv'],
 ]) {
   test(`sound ${why} gets no silence`, async ({ page }) => {
     await open(page)

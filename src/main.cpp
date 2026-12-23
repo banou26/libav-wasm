@@ -2489,10 +2489,13 @@ public:
     return pkt->pts == AV_NOPTS_VALUE ? NAN : pkt->pts * av_q2d(input_format_context->streams[audio_index]->time_base);
   }
 
+  // Matroska rounds to milliseconds, which would add up to a hole within seconds.
   double audio_length(const AVPacket* pkt) const {
-    // Matroska rounds to milliseconds, which would add up to a hole within seconds
     if (copies_aac()) return copied_silence().seconds;
-    return pkt->duration * av_q2d(input_format_context->streams[audio_index]->time_base);
+    const auto* stream = input_format_context->streams[audio_index];
+    const double seconds = pkt->duration * av_q2d(stream->time_base);
+    // a packet lasts a multiple of 2.5 ms, and those of 2.5 ms are said to last 2
+    return stream->codecpar->codec_id == AV_CODEC_ID_OPUS ? ceil(seconds * 400 - 0.1) / 400 : seconds;
   }
 
   /** The seconds of silence that belong in front of the first packet that waits, or 0: the least that any of them is late. */
