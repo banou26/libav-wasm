@@ -203,7 +203,7 @@ window.harness = {
     const slow = tick && URL.createObjectURL(new Blob(
       [`let now = 0; performance.now = () => now += ${tick}; await import('${entry}')`], { type: 'text/javascript' },
     ))
-    const source = options.read ?? (await sourceFor(name)).read
+    const source = options.read ?? (await sourceFor(name, options.end)).read
     let count = 0
     let reads = 0
     const read = (...range) => { count++; return source(...range) }
