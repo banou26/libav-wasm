@@ -449,6 +449,7 @@ public:
   double heard_from = 0;
   /** What the init segment says about AAC. All of the sound has to be like that. */
   AacConfig header_aac;
+  int header_rate = 0;
   bool after_copied_audio = false;
 
   /**
@@ -1639,6 +1640,8 @@ public:
       }
       if (!skip && stream->codecpar->codec_id == AV_CODEC_ID_AAC)
         header_aac = AacConfig(stream->codecpar->extradata, stream->codecpar->extradata_size);
+      if (!skip) header_rate = stream->codecpar->sample_rate;
+      stream->codecpar->sample_rate = header_rate;
     }
     write_header();
   }

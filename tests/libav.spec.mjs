@@ -953,6 +953,8 @@ for (const [why, name] of [
 test('another track is heard whose layout and rate are not those of the first', async ({ page }) => {
   await open(page)
   expect(await page.evaluate(() => window.harness.heard('two-layouts.mkv', { track: 2 }))).toEqual({ seconds: expect.closeTo(10, 0), silence: [] })
+  const { audio } = await page.evaluate(() => window.harness.timeline('two-layouts.mkv', { track: 2, target: 6, reads: 100 }))
+  expect([audio[0], audio.at(-1)]).toEqual([expect.closeTo(6, 1), expect.closeTo(9.9, 1)])
 })
 
 test.describe('sound alone', () => {
@@ -1243,6 +1245,26 @@ test.describe('a worker that fails', () => {
       return [...errors, await failure(film.destroy())]
     })
     expect(errors).toEqual([broken, broken, 'no error'])
+  })
+
+  test('or is done gets no more calls', async ({ page }) => {
+    await open(page)
+    expect(await page.evaluate(async () => {
+      const { failure } = window.harness
+      const { postMessage } = Worker.prototype
+      let messages = 0
+      Worker.prototype.postMessage = function (...message) { messages++; return postMessage.apply(this, message) }
+      const workerUrl = URL.createObjectURL(new Blob(['setTimeout(() => { throw new Error("broken") }, 100)'], { type: 'text/javascript' }))
+      const failed = await failure(window.harness.software('h264-aac.mkv', { workerUrl }))
+      const film = await window.harness.software('two-layouts.mkv')
+      await film.init()
+      await film.destroy()
+      const asked = messages
+      const late = await failure(film.setAudioStreamIndex(2))
+      // it looks for its worker about once a second
+      await new Promise((resolve) => setTimeout(resolve, 2_500))
+      return { failed, late, messages: messages - asked }
+    })).toEqual({ failed: broken, late: expect.stringContaining('closed'), messages: 0 })
   })
 })
 
