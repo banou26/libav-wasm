@@ -2529,7 +2529,7 @@ public:
   void write_audio(bool at_end = false) {
     while (!waiting_audio.empty()) {
       AVStream* out_stream = output_format_context->streams[streams_list[audio_index]];
-      if (const double hole = hole_in_audio()) {
+      if (const double hole = hole_in_audio(); hole && !(at_end && waiting_audio.size() == 1)) {
         const double waited = audio_time(waiting_audio.back().get()) - audio_time(waiting_audio.front().get());
         if (waited < HOLE_PROOF && !at_end) return;
         // the worker answers nothing while it encodes, so a long hole is filled a second at a time, with each packet after it
