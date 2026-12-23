@@ -499,6 +499,14 @@ export const FIXTURES = [
     args: ['-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-bsf:v', 'noise=amount=1'],
   },
   {
+    name: 'noise.mkv',
+    why: 'all of its pictures are noise, and this decoder hands out nothing for them, but refuses none',
+    seconds: 2,
+    inputs: inputs(),
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-bsf:v', 'noise=amount=1'],
+  },
+  {
     name: 'hevc-aac.ts',
     why: 'the hevc profile_tier_level has to be read out of an Annex-B SPS, emulation prevention and all',
     seconds: 20,

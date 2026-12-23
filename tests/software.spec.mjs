@@ -605,8 +605,9 @@ test('zeros in a transport stream cost no picture but those they fall into', asy
 })
 
 test('a film that cannot be decoded ends with its error', async ({ page }) => {
-  const errors = await page.evaluate(() => Promise.all([['damaged.avi', { seek: 5 }], ['noise.avi', {}], ['av1-opus.webm', {}]].map(([name, options]) =>
+  const errors = await page.evaluate(() => Promise.all([['damaged.avi', { seek: 5 }], ['noise.avi', {}], ['noise.mkv', {}], ['av1-opus.webm', {}]].map(([name, options]) =>
     window.harness.follow(name, options).then(() => 'played', error => error.message))))
-  // 350 damaged pictures before the first good one, no other than damaged ones, and a codec that this build has no decoder for
-  expect(errors).toEqual([expect.stringContaining('Invalid data'), expect.stringContaining('Invalid data'), expect.stringContaining('not implemented')])
+  // 350 damaged pictures before the first good one, no other than damaged ones, refused or not, and a codec that this build has no decoder for
+  const damaged = expect.stringContaining('Invalid data')
+  expect(errors).toEqual([damaged, damaged, damaged, expect.stringContaining('not implemented')])
 })

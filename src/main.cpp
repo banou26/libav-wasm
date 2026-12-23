@@ -1971,7 +1971,7 @@ public:
       // A frame held at the exclusive time limit is already out of the decoder.
       if (!video_frame->data[0]) {
         ret = avcodec_receive_frame(video_decoder_avcc, video_frame);
-        if (ret == AVERROR_EOF && refusals > 0) throw runtime_error("Video packet: " + ffmpegErrStr(AVERROR_INVALIDDATA));
+        if (ret == AVERROR_EOF && refusals >= 0) throw runtime_error("Video packet: " + ffmpegErrStr(AVERROR_INVALIDDATA));
         if (ret == AVERROR_EOF) break;
         if (ret == AVERROR(EAGAIN)) {
           if (spent) { ret = 0; break; }
