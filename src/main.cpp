@@ -1781,6 +1781,7 @@ public:
         pkt.reset(av_packet_alloc());
         if (!pkt) throw bad_alloc();
         int ret = av_read_frame(input_format_context, pkt.get());
+        if (ret == AVERROR(EAGAIN)) continue;
         if (ret == AVERROR_EOF) demux_eof = true;
         if (ret < 0) return ret;
         if (const double time = pkt->stream_index == video_stream_index ? packet_ms(pkt.get()) : INFINITY; time < INFINITY) {

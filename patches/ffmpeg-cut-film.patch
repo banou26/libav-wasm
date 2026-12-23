@@ -82,7 +82,7 @@ Still the case in FFmpeg 9.1.
              if (ts->pids[i] && ts->pids[i]->type == MPEGTS_PES) {
                  PESContext *pes = ts->pids[i]->u.pes_filter.opaque;
                  if (pes->state == MPEGTS_PAYLOAD && pes->data_index > 0) {
-+                    if (!pes->PES_packet_length && !pes->filled &&
++                    if (s->pb->eof_reached && !pes->PES_packet_length && !pes->filled &&
 +                        (ts->interleaved || ts->pes_pid == pes->pid)) {
 +                        pes->flags |= AV_PKT_FLAG_CORRUPT;
 +                        if (pes->split) {

@@ -589,6 +589,21 @@ test('a damaged picture is left out, and the film goes on after it', async ({ pa
   expect(runs).toEqual([good, good])
 })
 
+// a download has them where a piece is missing, and some recorders fill up a file with them
+test('zeros in a transport stream cost no picture but those they fall into', async ({ page }) => {
+  const runs = await page.evaluate(async () => {
+    const film = async (name, zeros = 0) => new Uint8Array(await new Blob([await (await fetch(`/media?name=${name}`)).arrayBuffer(), new Uint8Array(zeros)]).arrayBuffer())
+    const times = async (name, bytes) => (await window.harness.follow(name, {
+      length: bytes.length, read: async (offset, size) => bytes.slice(offset, offset + size).buffer,
+    })).pictures.map(({ ptsMs }) => ptsMs)
+    const large = await film('large-pictures.ts')
+    // in the first picture, behind what FFmpeg hands out before it has read the rest
+    large.fill(0, 250_000, 370_000)
+    return [await times('large-pictures.ts', large), await times('h264-aac.ts', await film('h264-aac.ts', 200_000))]
+  })
+  expect(runs).toEqual([10, 200].map(count => Array.from({ length: count }, (_, i) => i * 100)))
+})
+
 test('a film that cannot be decoded ends with its error', async ({ page }) => {
   const errors = await page.evaluate(() => Promise.all([['damaged.avi', { seek: 5 }], ['noise.avi', {}], ['av1-opus.webm', {}]].map(([name, options]) =>
     window.harness.follow(name, options).then(() => 'played', error => error.message))))
