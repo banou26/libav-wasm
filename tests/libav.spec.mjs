@@ -996,7 +996,7 @@ test('another track is heard whose layout and rate are not those of the first', 
   await open(page)
   expect(await page.evaluate(() => window.harness.heard('two-layouts.mkv', { track: 2 }))).toEqual({ seconds: expect.closeTo(10, 0), silence: [] })
   const { audio } = await page.evaluate(() => window.harness.timeline('two-layouts.mkv', { track: 2, target: 6, reads: 100 }))
-  expect([audio[0], audio.at(-1)]).toEqual([expect.closeTo(6, 1), expect.closeTo(9.9, 1)])
+  expect([audio[0], audio.at(-1)]).toEqual([expect.closeTo(6, 1), expect.closeTo(10, 1)])
 })
 
 test.describe('sound alone', () => {
@@ -1020,10 +1020,8 @@ test.describe('sound alone', () => {
         expect(alone.output).toMatchObject({ mimeType: 'audio/mp4', videoMimeType: '', audioMimeType: full.output.audioMimeType })
         expect(alone.timestampOffset).toBe(full.timestampOffset)
         expect(full.audio.length, 'not enough sound to judge').toBeGreaterThan(200)
-        expect(alone.audio.slice(0, full.audio.length)).toEqual(full.audio)
+        expect(alone.audio).toEqual(full.audio)
         expect(alone.audioStart).toBe(full.audioStart)
-        // only the encoder's last packets are new: a full remux leaves them out
-        expect(alone.audio.length - full.audio.length).toBeLessThanOrEqual(3)
       }
     })
   }

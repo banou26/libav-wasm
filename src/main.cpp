@@ -2781,12 +2781,14 @@ public:
             // that follows finalizes it again.
             if (!output_finalized && (!software || audio_index >= 0)) {
               write_audio(true);
-              if (sound_alone && needs_audio_transcoding) {
+              if (needs_audio_transcoding) {
                 auto* stream = output_format_context->streams[streams_list[audio_index]];
                 if (transcode_audio(nullptr, stream) < 0 ||
                     (audio_resampler && encode_audio(nullptr, stream) < 0) ||
-                    send_audio_frame_to_encoder(nullptr, stream) < 0)
-                  throw runtime_error("AAC drain failed");
+                    send_audio_frame_to_encoder(nullptr, stream) < 0) {
+                  if (sound_alone) throw runtime_error("AAC drain failed");
+                  printf("ERROR: could not finish the sound\n");
+                }
               }
               flush_pending_audio(AV_NOPTS_VALUE);
               if (flush_pending_video(AV_NOPTS_VALUE) < 0) {
