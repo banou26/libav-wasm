@@ -402,6 +402,14 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'libopus', '-frame_duration', '2.5', '-application', 'lowdelay'],
   },
   {
+    name: 'two-layouts.mkv',
+    why: 'the second track has another layout and rate than the init segment, which stays that of the first',
+    seconds: 10,
+    maps: ['-map', '0:v', '-map', '1:a', '-map', '1:a'],
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac:a:0', '6', '-ac:a:1', '2', '-ar:a:1', '44100'],
+  },
+  {
     name: 'clock-again.ts',
     why: 'the clock of a transport stream has 33 bits, and it starts again 2.3 s into this one',
     seconds: 8,

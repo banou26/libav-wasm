@@ -288,12 +288,19 @@ window.harness = {
     new Promise((resolve) => setTimeout(resolve, 5_000, 'still waiting')),
   ]),
 
-  /** How long the sound of a film is by its samples, which is how Chrome plays it, and where 0.1 s or more of it is silent. */
-  async heard(name) {
+  /**
+   * How long the sound of a film is by its samples, which is how Chrome plays it, and where 0.1 s or more of it is silent.
+   * `track` is another one to change to before the first read.
+   */
+  async heard(name, { track } = {}) {
     const { length, read } = await sourceFor(name)
     const remuxer = await makeRemuxer(common(length, read))
     try {
       const pieces = [(await remuxer.init()).data]
+      if (track) {
+        await remuxer.setAudioStreamIndex(track)
+        pieces.push((await remuxer.seek(0)).data)
+      }
       for (let finished = false; !finished;) {
         const chunk = await remuxer.read()
         pieces.push(chunk.data)

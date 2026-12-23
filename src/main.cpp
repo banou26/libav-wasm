@@ -2428,11 +2428,13 @@ public:
       && input_format_context->streams[audio_index]->codecpar->codec_id == AV_CODEC_ID_AAC;
   }
 
-  // A transport stream says in every frame how its AAC is made, other containers only where that changes.
+  // A transport stream says in every frame how its AAC is made, other containers once for the track and where that changes.
   bool aac_changes(const AVPacket* pkt) const {
+    const auto* par = input_format_context->streams[audio_index]->codecpar;
     size_t size = 0;
     const uint8_t* extradata = av_packet_get_side_data(pkt, AV_PKT_DATA_NEW_EXTRADATA, &size);
-    const AacConfig config = audio_bsf ? AacConfig::adts(pkt->data, pkt->size) : AacConfig(extradata, size);
+    const AacConfig config = audio_bsf ? AacConfig::adts(pkt->data, pkt->size)
+      : extradata ? AacConfig(extradata, size) : AacConfig(par->extradata, par->extradata_size);
     return copies_aac() && config.rate && config != header_aac;
   }
 

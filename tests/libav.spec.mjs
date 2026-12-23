@@ -922,6 +922,11 @@ for (const [why, name] of [
   })
 }
 
+test('another track is heard whose layout and rate are not those of the first', async ({ page }) => {
+  await open(page)
+  expect(await page.evaluate(() => window.harness.heard('two-layouts.mkv', { track: 2 }))).toEqual({ seconds: expect.closeTo(10, 0), silence: [] })
+})
+
 test.describe('sound alone', () => {
   // a caller that only listens has to get the sound of a full remux, every packet at the same time
   for (const [label, name, options] of [
