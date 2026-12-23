@@ -65,6 +65,9 @@ const seeked = await remuxer.seek(90)
 await remuxer.destroy()
 ```
 
+`makeRemuxer()` and `makeThumbnailer()` reject when their worker cannot be loaded or fails while it starts. When it
+fails later, the calls that wait for it reject, and so do all after them.
+
 ### Software video
 
 To choose a mode before opening the muxer, call `makeThumbnailer(options)`, inspect its

@@ -282,6 +282,12 @@ window.harness = {
     } finally { await remuxer.destroy() }
   },
 
+  /** What a call is rejected with, within 5 s. */
+  failure: (call) => Promise.race([
+    call.then(() => 'no error', (error) => error.message),
+    new Promise((resolve) => setTimeout(resolve, 5_000, 'still waiting')),
+  ]),
+
   /** How long the sound of a film is by its samples, which is how Chrome plays it, and where 0.1 s or more of it is silent. */
   async heard(name) {
     const { length, read } = await sourceFor(name)

@@ -1142,6 +1142,45 @@ test.describe('without WebCodecs', () => {
   })
 })
 
+test.describe('a worker that fails', () => {
+  const broken = expect.stringContaining('broken')
+
+  test('is the error of the call that starts it, and is ended', async ({ page }) => {
+    await open(page)
+    const errors = await page.evaluate(() => {
+      const broken = URL.createObjectURL(new Blob(['throw new Error("broken")'], { type: 'text/javascript' }))
+      return Promise.all([
+        ...['/missing.js', broken].flatMap((workerUrl) => [
+          window.harness.software('h264-aac.mkv', { workerUrl }),
+          window.harness.thumbnails('h264-aac.mkv', [2], { workerUrl }),
+        ]),
+        window.harness.software('h264-aac.mkv', { publicPath: '/missing/' }),
+      ].map(window.harness.failure))
+    })
+    const missing = expect.stringContaining('/missing.js')
+    expect(errors).toEqual([missing, missing, broken, broken, expect.stringContaining('wasm')])
+    await expect.poll(() => page.workers().length).toBe(0)
+  })
+
+  test('later is the error of the calls that wait for it', async ({ page }) => {
+    await open(page)
+    const errors = await page.evaluate(async () => {
+      const { failure } = window.harness
+      const workerUrl = URL.createObjectURL(new Blob([
+        `import '${location.origin}/build/worker.js'; new BroadcastChannel('break').onmessage = () => { throw new Error('broken') }`,
+      ], { type: 'text/javascript' }))
+      const film = await window.harness.software('h264-aac.mkv', {
+        workerUrl,
+        publicPath: `${location.origin}/build/`,
+        read: () => { new BroadcastChannel('break').postMessage(null); return new Promise(() => {}) },
+      })
+      const errors = await Promise.all([film.init(), film.read()].map(failure))
+      return [...errors, await failure(film.destroy())]
+    })
+    expect(errors).toEqual([broken, broken, 'no error'])
+  })
+})
+
 test.describe('byte offsets', () => {
   test('index positions increase and stay inside the file', async ({ page }) => {
     await open(page)

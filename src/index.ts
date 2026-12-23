@@ -78,12 +78,12 @@ export type MakeTransmuxerOptions = {
 
 const withAbort = async <T>(signal: AbortSignal, task: Promise<T>): Promise<T> => {
   let abort: () => void
-  const cancelled = new Promise<never>((_, reject) => {
-    abort = () => reject(new Error('Cancelled'))
+  const aborted = new Promise<never>((_, reject) => {
+    abort = () => reject(new Error(signal.reason))
     if (signal.aborted) abort()
     else signal.addEventListener('abort', abort)
   })
-  try { return await Promise.race([task, cancelled]) }
+  try { return await Promise.race([task, aborted]) }
   finally { signal.removeEventListener('abort', abort!) }
 }
 
@@ -107,15 +107,28 @@ const makeSession = async ({
 }: MakeTransmuxerOptions & { bufferSize: number }) => {
   const worker = new Worker(workerUrl, workerOptions)
 
-  const { makeRemuxer } = await expose<Resolvers>({}, { transport: worker })
+  // A worker that cannot be loaded, or fails outside of a call, leaves every call without an answer.
+  const failure = new AbortController()
+  worker.addEventListener('error', ({ message }) => {
+    worker.terminate()
+    failure.abort(message ? `The worker failed: ${message}` : `The worker could not be loaded: ${workerUrl}`)
+  })
+  const answer = <T>(call: Promise<T>) => withAbort(failure.signal, call)
 
-  const remuxer = await makeRemuxer({
-    publicPath,
-    length,
-    bufferSize,
-    audioStreamIndex,
-    video,
-    audioCodecs: audioCodecs ?? supportedAudioCodecs()
+  const start = async () => {
+    const { makeRemuxer } = await expose<Resolvers>({}, { transport: worker })
+    return makeRemuxer({
+      publicPath,
+      length,
+      bufferSize,
+      audioStreamIndex,
+      video,
+      audioCodecs: audioCodecs ?? supportedAudioCodecs()
+    })
+  }
+  const remuxer = await answer(start()).catch((error) => {
+    worker.terminate()
+    throw error
   })
 
   /**
@@ -168,7 +181,7 @@ const makeSession = async ({
     controllers.add(controller)
     const task = idle.then(() => {
       if (controller.signal.aborted) throw new Error('Cancelled')
-      return func(controller)
+      return answer(func(controller))
     })
     idle = task.then(() => {}, () => {})
     return withAbort(controller.signal, task).finally(() => controllers.delete(controller))
@@ -177,14 +190,14 @@ const makeSession = async ({
   const destroy = () => destroying ??= (async () => {
     cancel()
     await idle
-    try { await remuxer.destroy() } finally { worker.terminate() }
+    try { if (!failure.signal.aborted) await answer(remuxer.destroy()) } finally { worker.terminate() }
   })()
 
-  return { worker, remuxer, wasmRead, addTask, destroy }
+  return { worker, remuxer, wasmRead, answer, addTask, destroy }
 }
 
 export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
-  const { worker, remuxer, wasmRead, addTask, destroy } = await makeSession({
+  const { worker, remuxer, wasmRead, answer, addTask, destroy } = await makeSession({
     ...options,
     bufferSize: options.bufferSize ?? 2_500_000
   })
@@ -216,7 +229,7 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
     setAudioStreamIndex: async (index: number) => {
       // a call made just before starts in a microtask, and is not the next one
       await null
-      return remuxer.setAudioStreamIndex(index)
+      return answer(remuxer.setAudioStreamIndex(index))
     }
   }
 }
