@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './test.mjs'
 
 test.beforeEach(async ({ page }, info) => {
   await page.goto(info.project.name === 'no-jspi' ? '/?nojspi=1' : '/')

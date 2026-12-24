@@ -6,9 +6,8 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { expect, test } from '@playwright/test'
-
 import { ATTACHMENT, FIXTURE_DIR, LARGE, localFixtures, secondFromRed } from '../scripts/fixtures.mjs'
+import { expect, test } from './test.mjs'
 
 /** the `no-jspi` project runs this whole file a second time against the Asyncify build; see the config */
 const withoutJSPI = () => test.info().project.name === 'no-jspi'
