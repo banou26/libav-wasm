@@ -858,11 +858,11 @@ export const FIXTURES = [
   },
   {
     name: 'early-sound.mkv',
-    why: 'the sound lies 8 s before its picture, as FFmpeg writes it behind an encoder that keeps 18 s of pictures to itself',
+    why: 'the sound lies 2 s before its picture, as FFmpeg writes it behind an encoder that keeps 12 s of pictures to itself',
     seconds: 20,
     inputs: ['-i', join(FIXTURE_DIR, 'h264-flac.mkv')],
     maps: ['-map', '0'],
-    args: ['-c', 'copy', '-bsf:v', "noise=drop='lt(pts*tb,8)',setts=ts='TS-8/TB'", '-max_interleave_delta', '1'],
+    args: ['-c', 'copy', '-bsf:v', "noise=drop='lt(pts*tb,2)',setts=ts='TS-2/TB'", '-max_interleave_delta', '1'],
   },
   {
     name: 'held-pictures.mkv',
@@ -873,11 +873,19 @@ export const FIXTURES = [
   },
   {
     name: 'early-sound.mp4',
-    why: 'the same in an mp4, whose tracks FFmpeg reads side by side, however far apart they lie in the file',
+    why: 'the same with 8 s in an mp4, whose tracks FFmpeg reads side by side, however far apart they lie in the file',
     seconds: 20,
     inputs: ['-i', join(FIXTURE_DIR, 'h264-aac.mkv')],
     maps: ['-map', '0'],
     args: ['-c', 'copy', '-bsf:v', "noise=drop='lt(pts*tb,8)',setts=ts='TS-8/TB'", '-max_interleave_delta', '1'],
+  },
+  {
+    name: 'unseen-start.mp4',
+    why: 'trimmed, so an edit list hides its first second of pictures, which lies beside the first second of sound',
+    seconds: 20,
+    inputs: ['-i', join(FIXTURE_DIR, 'h264-aac.mkv')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy', '-bsf:v', "setts=ts='TS-1/TB'", '-max_interleave_delta', '1'],
   },
   {
     name: 'h264-vorbis.mkv',

@@ -680,7 +680,9 @@ test.describe('seeking', { tag: '@both' }, () => {
     test(`the sound of a place comes with it, also when the film holds it long before its picture (${video})`, async ({ page }) => {
       await open(page)
       for (const [name, keyframe, options] of [
-        ['early-sound.mkv', 0, {}], ['early-sound.mkv', 0, { target: 0 }], ['early-sound.mkv', 4, { target: 5 }], ['early-sound.mkv', 10, { target: 11 }],
+        ['early-sound.mkv', 0, {}], ['early-sound.mkv', 0, { target: 0 }], ['early-sound.mkv', 4, { target: 5 }],
+        // the sound beside this picture is enough for the place itself, but a player can go back up to the picture without a jump here
+        ['early-sound.mkv', 10, { target: 11.8 }],
         // no sound at all comes for seconds behind the picture at 8 s, and only the start has shown why
         ['held-pictures.mkv', 0, {}], ['held-pictures.mkv', 8, { via: 0, target: 9 }],
       ]) {
@@ -692,13 +694,16 @@ test.describe('seeking', { tag: '@both' }, () => {
     })
   }
 
-  // or a film that is silent from somewhere on would be read again from seconds before with every jump
-  test('a jump to a place without sound does not go back for it', async ({ page }) => {
-    await open(page)
-    const { steps: [{ offsets }] } = await page.evaluate(() => window.harness.seek('long-hole.mkv', [30], { bufferSize: 1_024 }))
-    expect(offsets.length).toBeGreaterThan(1)
-    expect(offsets).toEqual(offsets.toSorted((a, b) => a - b))
-  })
+  // the one is silent for a while, and the other begins with a second of pictures that nobody sees and that has no sound
+  for (const [name, place] of [['long-hole.mkv', 30], ['unseen-start.mp4', 0]]) {
+    test(`a film whose sound is only missing is not read again from before a place (${name})`, async ({ page }) => {
+      await open(page)
+      const { steps: [{ offsets }] } = await page.evaluate(([name, place]) =>
+        window.harness.seek(name, [place], { bufferSize: 1_024 }), [name, place])
+      expect(offsets.length).toBeGreaterThan(1)
+      expect(offsets).toEqual(offsets.toSorted((a, b) => a - b))
+    })
+  }
 
   for (const name of ['cut-start.mp4', 'cut-start.avi']) {
     test(`a film that begins without a keyframe begins at its beginning (${name})`, async ({ page }) => {

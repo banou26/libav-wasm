@@ -2060,7 +2060,7 @@ public:
   /**
    * FFmpeg's muxer waits for a picture only until it holds 10 s of sound. So a film from an encoder that keeps more pictures to
    * itself, as SVT-AV1 does on many cores, has its sound seconds ahead of them in the file, and what follows a keyframe lacks the
-   * sound of the next seconds. This goes back until the sound is there, and has the pictures before the keyframe left out.
+   * sound of the next seconds. This goes back until the sound of the keyframe is there, and has the pictures before it left out.
    */
   int find_sound() {
     const auto base = input_format_context->streams[video_stream_index]->time_base;
@@ -2084,18 +2084,17 @@ public:
         }
         place.packets.push_back(std::move(pkt));
       }
+      // a trimmed film has pictures from before 0, which nobody sees and which have no sound
+      if (from == target) place.sound_from = min(max(keyframe, 0.0), target);
       // it is here, or there is no keyframe to begin with, or it has ended
-      if (sound < target + 500 || pos < 0 || (sound == INFINITY && from < target)) break;
+      if (sound < place.sound_from + 500 || pos < 0 || (sound == INFINITY && from < target)) break;
       sound_ahead |= sound < INFINITY && sound > picture + 500;
       if (!sound_ahead) break;
 
-      if (from == target) {
-        place.keyframe = pos;
-        place.sound_from = min(keyframe, target);
-      }
+      if (from == target) place.keyframe = pos;
       place.packets.clear();
       // as far as the sound is ahead, or those 10 s where none comes
-      from = min(from - clamp(sound - keyframe, 500.0, 10000.0), keyframe - 1);
+      from = min(from, keyframe) - clamp(sound - keyframe, 500.0, 10000.0);
       // only the index of the sound leads to what lies before the first picture
       if (from <= 0) return av_seek_frame(input_format_context, audio_index,
         offset_in(input_format_context->streams[audio_index]->time_base), AVSEEK_FLAG_BACKWARD);
