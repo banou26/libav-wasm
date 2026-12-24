@@ -573,6 +573,8 @@ public:
   /** audio reaches the browser untouched only if the muxer can carry it AND the browser can decode it */
   bool audio_passthrough_ok(const AVCodecParameters* par) const {
     const char* name = audio_passthrough_name(par->codec_id);
+    // Opus in CAF comes without the header that mp4 needs
+    if (par->codec_id == AV_CODEC_ID_OPUS && par->extradata_size < 19) return false;
     return name && browser_audio_codecs.count(name) > 0 && !chrome_refuses_aac_layout(par);
   }
 
@@ -934,6 +936,7 @@ public:
         printf("failed to fill codec context\n"); return -1;
     }
 
+    (*avcc)->pkt_timebase = avs->time_base;
     if (avcodec_open2(*avcc, *avc, NULL) < 0) {
         printf("failed to open codec\n"); return -1;
     }
@@ -1133,6 +1136,13 @@ public:
   }
 
   int encode_fifo(AVStream *out_stream, int least) {
+    if (song()) {
+        // the run-up of a jump, see seek_sound()
+        const int64_t early = llround(heard_from * audio_avcc->sample_rate) - next_audio_pts;
+        const int samples = clamp<int64_t>(early, 0, av_audio_fifo_size(audio_fifo));
+        av_audio_fifo_drain(audio_fifo, samples);
+        next_audio_pts += samples;
+    }
     while (av_audio_fifo_size(audio_fifo) >= least) {
         const int samples = min(av_audio_fifo_size(audio_fifo), aac_frame_size);
         // the encoder keeps a reference to frames it has been sent, so reusing this one without asking
@@ -1179,8 +1189,11 @@ public:
       }
 
       if (response >= 0) {
-        if (!audio_pts_initialized && input_packet && input_packet->pts != AV_NOPTS_VALUE) {
-          next_audio_pts = av_rescale_q(input_packet->pts,
+        int64_t pts = input_packet ? input_packet->pts : AV_NOPTS_VALUE;
+        // later than its packet where a decoder leaves out what an encoder put in front of the sound
+        if (song() && audio_input_frame->pts != AV_NOPTS_VALUE) pts = audio_input_frame->pts;
+        if (!audio_pts_initialized && pts != AV_NOPTS_VALUE) {
+          next_audio_pts = av_rescale_q(pts,
                                         input_format_context->streams[audio_index]->time_base,
                                         audio_avcc->time_base);
           audio_pts_initialized = true;
@@ -1390,10 +1403,25 @@ public:
       AVStream* chosen = input_format_context->streams[video_stream_index];
       container_colours = video_stream_index < said.size() ? said[video_stream_index] : Colours();
       Colours::of(chosen->codecpar).or_else(container_colours).put(chosen->codecpar);
-      start_time_offset = chosen->start_time != AV_NOPTS_VALUE && (chosen->start_time > 0 || chosen->pts_wrap_bits == 33)
-        ? av_rescale_q(chosen->start_time, chosen->time_base, AV_TIME_BASE_Q)
-        : 0;
+      count_from_start_of(chosen);
     }
+  }
+
+  void count_from_start_of(const AVStream* stream) {
+    start_time_offset = stream->start_time != AV_NOPTS_VALUE && (stream->start_time > 0 || stream->pts_wrap_bits == 33)
+      ? av_rescale_q(stream->start_time, stream->time_base, AV_TIME_BASE_Q)
+      : 0;
+  }
+
+  /** Whether the file has no picture. Then its times and jumps go by the sound. */
+  bool song() const { return video_stream_index < 0; }
+
+  void go_by_sound() {
+    const auto* stream = input_format_context->streams[audio_index];
+    count_from_start_of(stream);
+    // FFmpeg finds a place in WAV by the byte rate of its header, and writes a wrong one itself for G.722
+    auto* par = stream->codecpar;
+    if (const int64_t bits = av_get_exact_bits_per_sample(par->codec_id)) par->bit_rate = bits * par->sample_rate * par->ch_layout.nb_channels;
   }
 
   int64_t offset_in(AVRational time_base) {
@@ -1403,12 +1431,36 @@ public:
   // The clock of a transport stream starts again after 26.5 hours, and a recording over that moment starts below 0. B-pictures
   // are stored before their time, hence the second.
   int seek_to_start() {
+    if (song()) return seek_sound(0);
     const auto* stream = input_format_context->streams[video_stream_index];
     const int64_t start = start_time_offset > 0 || stream->pts_wrap_bits != 33 ? 0 : start_time_offset - AV_TIME_BASE;
     const auto base = stream->time_base;
     const int ret = av_seek_frame(input_format_context, video_stream_index, av_rescale_q(start, AV_TIME_BASE_Q, base), AVSEEK_FLAG_BACKWARD);
     // FLV refuses a time before its first picture, and a raw stream has none
     return ret < 0 ? av_seek_frame(input_format_context, -1, 0, AVSEEK_FLAG_BYTE) : ret;
+  }
+
+  // Goes further back than asked, since a decoder needs a run-up: more than 0.1 s for lossless WMA and an MP3 of 8 kbit/s. What
+  // is converted loses it again in encode_fifo().
+  int seek_sound(double timestamp) {
+    const auto* stream = input_format_context->streams[audio_index];
+    // FLAC refuses the last places before its end, and old RealAudio all of them
+    for (double back = needs_audio_transcoding ? 1 : 0.1; back < timestamp; back *= 2) {
+      const double from = timestamp - back;
+      const int64_t target = offset_in(stream->time_base) + av_rescale_q(from * AV_TIME_BASE, AV_TIME_BASE_Q, stream->time_base);
+      if (av_seek_frame(input_format_context, audio_index, target, AVSEEK_FLAG_BACKWARD) < 0) continue;
+      // for a codec in WAV whose packets have no time
+      if (needs_audio_transcoding) next_audio_pts = llround(from * audio_avcc->sample_rate);
+      return 0;
+    }
+    next_audio_pts = 0;
+    // Opus starts before 0 in Matroska
+    const int64_t start = stream->start_time == AV_NOPTS_VALUE ? 0 : min<int64_t>(stream->start_time, 0);
+    if (av_seek_frame(input_format_context, audio_index, start, AVSEEK_FLAG_BACKWARD) >= 0
+        || av_seek_frame(input_format_context, -1, 0, AVSEEK_FLAG_BYTE) >= 0) return 0;
+    // Shorten refuses that as well
+    avformat_flush(input_format_context);
+    return min<int64_t>(::avio_seek(input_format_context->pb, 0, SEEK_SET), 0);
   }
 
   // a timestamp read straight off a packet or an index entry, as seconds from the start of the content
@@ -1581,9 +1633,8 @@ public:
         throw runtime_error("No decodable video track");
       if (!video_frame && !(video_frame = av_frame_alloc())) throw bad_alloc();
     } else if (sound_alone) {
-      // seeks go by the video's keyframes, whatever its codec
-      if (video_stream_index < 0) throw runtime_error("No video track to seek by");
       if (audio_index < 0) throw runtime_error("No playable audio track");
+      if (song() && !skip) go_by_sound();
     } else if (video_stream_index < 0 || video_mime_type.empty()) {
       throw std::runtime_error(
         "No playable video track: the file has no video stream, or its codec cannot be carried by mp4"
@@ -2487,7 +2538,7 @@ public:
     IOInfo infoObj;
     infoObj.input.formatName  = input_format_context->iformat->name ? input_format_context->iformat->name : "";
     infoObj.input.mimeType    = input_format_context->iformat->mime_type ? input_format_context->iformat->mime_type : "";
-    infoObj.input.duration    = (double)input_format_context->duration / (double)AV_TIME_BASE;
+    infoObj.input.duration    = input_format_context->duration == AV_NOPTS_VALUE ? 0 : (double)input_format_context->duration / (double)AV_TIME_BASE;
     infoObj.input.video_mime_type = video_mime_type;
     infoObj.input.audio_mime_type = audio_mime_type;
 
@@ -2504,7 +2555,7 @@ public:
 
     InitResult result;
     result.has_audio = audio_index >= 0;
-    result.video_info = video_info();
+    if (!song()) result.video_info = video_info();
     emscripten::val js_write_vector = emscripten::val(
       emscripten::typed_memory_view(
         write_vector.size(),
@@ -2535,18 +2586,20 @@ public:
       result.chapters.push_back(chapter);
     }
 
-    // this is needed to load the seeking cues / indexes
-    seek_to_start();
+    if (!song()) {
+      // this is needed to load the seeking cues / indexes
+      seek_to_start();
 
-    AVStream* in_stream = input_format_context->streams[video_stream_index];
-    AVCodecParameters* in_codecpar = in_stream->codecpar;
-    result.indexes = list_keyframes(in_stream);
+      AVStream* in_stream = input_format_context->streams[video_stream_index];
+      AVCodecParameters* in_codecpar = in_stream->codecpar;
+      result.indexes = list_keyframes(in_stream);
 
-    if (in_codecpar->extradata && in_codecpar->extradata_size > 0) {
-      result.video_extradata.assign(
-        in_codecpar->extradata,
-        in_codecpar->extradata + in_codecpar->extradata_size
-      );
+      if (in_codecpar->extradata && in_codecpar->extradata_size > 0) {
+        result.video_extradata.assign(
+          in_codecpar->extradata,
+          in_codecpar->extradata + in_codecpar->extradata_size
+        );
+      }
     }
 
     /*
@@ -3032,8 +3085,9 @@ public:
               write_audio(true);
               if (needs_audio_transcoding) {
                 auto* stream = output_format_context->streams[streams_list[audio_index]];
-                if (transcode_audio(nullptr, stream) < 0 ||
-                    (audio_resampler && encode_audio(nullptr, stream) < 0) ||
+                // a file that was cut ends with an error of its decoder
+                transcode_audio(nullptr, stream);
+                if ((audio_resampler && encode_audio(nullptr, stream) < 0) ||
                     send_audio_frame_to_encoder(nullptr, stream) < 0) {
                   if (sound_alone) throw runtime_error("AAC drain failed");
                   printf("ERROR: could not finish the sound\n");
@@ -3309,12 +3363,12 @@ public:
     audio_pts_initialized = false;
 
     // the seconds-to-time_base conversion was previously a bare millisecond value, correct only for matroska
-    AVStream* video_stream = input_format_context->streams[video_stream_index];
+    AVStream* stream = input_format_context->streams[song() ? audio_index : video_stream_index];
     // same content-clock to input-clock conversion as seek_to_keyframe; see the note there
-    int64_t seek_target = offset_in(video_stream->time_base) + av_rescale_q(
+    int64_t seek_target = offset_in(stream->time_base) + av_rescale_q(
       timestamp * AV_TIME_BASE,
       AV_TIME_BASE_Q,
-      video_stream->time_base
+      stream->time_base
     );
 
     // A read this seek cancelled left both of these set, and avio_seek clears neither. avio_read returned the error in
@@ -3322,8 +3376,9 @@ public:
     // avio_seek refuses to go a short way forward, so a seek that replaced another one failed as cancelled.
     input_format_context->pb->error = 0;
     input_format_context->pb->eof_reached = 0;
-    int ret = timestamp <= 0 ? seek_to_start()
-      : software ? seek_video(seek_target, video_stream->time_base)
+    int ret = song() ? seek_sound(timestamp)
+      : timestamp <= 0 ? seek_to_start()
+      : software ? seek_video(seek_target, stream->time_base)
       : av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) {
       printf("ERROR: av_seek_frame: %s\n", ffmpegErrStr(ret).c_str());

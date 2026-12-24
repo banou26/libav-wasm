@@ -130,11 +130,16 @@ const afterSeek = await session.seek(90) // seconds in both modes
 ### Sound alone
 
 `video: 'none'` drops the video and muxes the audio track alone, for a caller that only listens, such as a loudness
-scan. `init()`, `read()`, `seek()` and the subtitle events work as above, with the same times.
+scan, and for songs. `init()`, `read()`, `seek()` and the subtitle events work as above, with the same times.
 
 - Left out: the video track, `output.videoMimeType`, `readVideo()` and `readKeyframe()`.
-- The video codec does not have to be playable. The file still needs a video track, because `seek()` goes by its
-  keyframes, and an audio track. Without either, `init()` rejects.
+- The video codec does not have to be playable, and only this mode opens a file without a picture. Without an audio
+  track `init()` rejects.
+- For a file without a picture `videoInfo` is undefined, and `indexes` and `videoExtradata` are empty. A cover counts as
+  no picture. `info.input.duration` is the length, 0 when the file does not say it (raw TrueHD, Shorten).
+- `seek()` goes to a keyframe of the video, and without a picture by the sound: what is converted begins 0.05 s before the
+  place, and what passes through where the file can be entered, up to a few seconds before. In a format without an index
+  (raw AAC, MP3, AC-3 and DTS, WavPack) FFmpeg reads the file up to a place that it has not been to.
 - Fragments cover one second for the first 12 seconds after the start or a seek, then ten.
 - The whole file is still read.
 

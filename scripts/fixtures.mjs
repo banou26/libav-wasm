@@ -117,9 +117,59 @@ const fieldCodedH264 = (seconds) => {
   return Buffer.concat(units)
 }
 
+/** Each second of a song begins with a beep of 0.1 s, and its pitch says which second: 400 Hz for the first, 100 more for each after it. */
+const beepPitch = (second) => 400 + 100 * second
+const BEEPS = ['-f', 'lavfi', '-i', "aevalsrc='0.5*sin(2*PI*(400+100*floor(t))*t)*lt(mod(t,1),0.1)':s=48000"]
+const SONG_SECONDS = 12
+
+/** The header of a WAV file with one channel. */
+const waveHeader = ({ codec, rate, byteRate, block, bits, bytes }) => {
+  const header = Buffer.alloc(44)
+  header.write('RIFF    WAVEfmt ')
+  header.write('data', 36)
+  for (const [value, at] of [[codec, 20], [1, 22], [block, 32], [bits, 34]]) header.writeUInt16LE(value, at)
+  for (const [value, at] of [[36 + bytes, 4], [16, 16], [rate, 24], [byteRate, 28], [bytes, 40]]) header.writeUInt32LE(value, at)
+  return header
+}
+
+/** Silence in MSN Siren, as in the recordings of an old messenger. Its packets have no time, and do not say how long they last. */
+const silentSiren = (seconds) => {
+  const bytes = seconds * 2000
+  return Buffer.concat([waveHeader({ codec: 0x28e, rate: 16000, byteRate: 2000, block: 40, bits: 0, bytes }), Buffer.alloc(bytes)])
+}
+
+/**
+ * The same song in Shorten, which ffmpeg cannot write: blocks of 256 samples, each silent or stored as it is. Nothing in it says how long it is,
+ * or when a block is played.
+ */
+const shortenSong = (seconds) => {
+  const rate = 8000
+  let bits = ''
+  // a 0 for every 2^k in the number, a 1, and the rest in k bits
+  const put = (value, k) => { bits += '0'.repeat(value >> k) + '1' + (k ? (value % 2 ** k).toString(2).padStart(k, '0') : '') }
+  const byte = (value) => value.toString(2).padStart(8, '0')
+  // 16 bits little endian, one channel, the length of a block, no prediction, no mean and no bytes to skip: each after its own k
+  for (const [value, k] of [[5, 2], [1, 0], [256, 8], [0, 0], [0, 0], [0, 0]]) { put(k, 2); put(value, k) }
+  const wav = waveHeader({ codec: 1, rate, byteRate: 2 * rate, block: 2, bits: 16, bytes: 2 * rate * seconds })
+  put(9, 2)
+  put(wav.length, 5)
+  for (const value of wav) put(value, 8)
+  for (let at = 0; at < seconds * rate; at += 256) {
+    const samples = Array.from({ length: 256 }, (_, i) => (at + i) / rate)
+      .map((t) => t % 1 < 0.1 ? Math.round(16384 * Math.sin(2 * Math.PI * beepPitch(Math.floor(t)) * t)) : 0)
+    if (!samples.some(Boolean)) { put(8, 2); continue }
+    put(0, 2)
+    put(14, 3)
+    for (const sample of samples) put(sample < 0 ? -2 * sample - 1 : 2 * sample, 15)
+  }
+  put(4, 2)
+  const packed = bits.match(/.{1,8}/g).map((part) => parseInt(part.padEnd(8, '0'), 2))
+  return Buffer.concat([Buffer.from('ajkg\x02', 'latin1'), Buffer.from(packed)])
+}
+
 /**
  * Each entry names the bug it exists to catch. `strict` is for encoders ffmpeg marks experimental. `then` are the options of
- * further parts of a transport stream, each as long as the first and joined to it.
+ * further parts of a transport stream, each as long as the first and joined to it. `bytes` makes a file without ffmpeg.
  */
 export const FIXTURES = [
   {
@@ -870,6 +920,62 @@ export const FIXTURES = [
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libtheora', '-q:v', '5', '-pix_fmt', 'yuv420p', '-c:a', 'libvorbis'],
   },
+  {
+    name: 'song.m4a',
+    why: 'FFmpeg takes the cover of a song for a picture',
+    seconds: SONG_SECONDS,
+    inputs: [...BEEPS, '-f', 'lavfi', '-i', 'color=c=red:s=64x64:r=1:d=1'],
+    maps: ['-map', '0:a', '-map', '1:v'],
+    args: ['-c:a', 'alac', '-c:v', 'png', '-disposition:v', 'attached_pic'],
+  },
+  ...[
+    ['song.flac', 'FFmpeg refuses to go to the places before a last block that is shorter than the others', 'flac', '-frame_size', '4096'],
+    ['song.mp3', 'the first 25 ms that a decoder of MP3 makes are not of the song', 'libmp3lame'],
+    ['voice.mp3', 'a packet needs bits of up to four before it, 0.3 s', 'libmp3lame', '-ar', '8000', '-b:a', '8k'],
+    ['song.wma', 'its decoder is two frames late', 'wmav2'],
+    ['song.wv', 'WavPack has no index, and FFmpeg reads on to a place', 'wavpack'],
+    ['song.tta', 'its frames last a second, and a jump can only go to the start of one', 'tta'],
+    ['song.ac3', 'a stream of nothing but sound, whose length FFmpeg guesses', 'ac3'],
+    ['song.aiff', 'raw samples, which FFmpeg finds by counting', 'pcm_s16be'],
+    ['song.wav', 'ffmpeg writes a wrong byte rate for G.722, and FFmpeg finds a place in WAV by it', 'g722', '-ar', '16000'],
+    ['song.mka', 'Opus begins 7 ms before 0 in Matroska, and a jump to 0 lost its first packet', 'libopus'],
+    ['song.thd', 'raw TrueHD does not say how long it is', 'truehd', '-strict', '-2'],
+    ['radio.ts', 'the clock of a radio recording starts at 600 s', 'aac', '-output_ts_offset', '600'],
+  ].map(([name, why, encoder, ...options]) => ({
+    name, why, seconds: SONG_SECONDS, inputs: BEEPS, maps: ['-map', '0:a'], args: ['-c:a', encoder, ...options],
+  })),
+  {
+    name: 'voice-message.mka',
+    why: 'Opus without the header that mp4 needs, as an iPhone stores its voice messages in CAF, which ffmpeg cannot write',
+    seconds: SONG_SECONDS,
+    dropOpusHeader: true,
+    inputs: BEEPS,
+    maps: ['-map', '0:a'],
+    args: ['-c:a', 'libopus'],
+  },
+  {
+    name: 'song.shn',
+    why: 'Shorten has no index, no times and no length, and FFmpeg refuses every jump in it',
+    seconds: SONG_SECONDS,
+    bytes: shortenSong,
+  },
+  {
+    name: 'song.ra',
+    why: 'FFmpeg refuses every jump in the RealAudio of 1995, and its header is noise to who starts at the first byte',
+    seconds: SONG_SECONDS,
+    // version 3, 24 bytes more, 60000 bytes a minute, no names, and the four letters of its codec
+    prepend: [0x2e, 0x72, 0x61, 0xfd, 0, 3, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0xea, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0x6c, 0x70, 0x63, 0x4a],
+    inputs: BEEPS,
+    maps: ['-map', '0:a'],
+    // without its first beep, which this encoder spoils
+    args: ['-af', "volume=0:enable='lt(t,1)'", '-c:a', 'real_144', '-ar', '8000', '-f', 'data'],
+  },
+  {
+    name: 'silence.wav',
+    why: 'packets without a time, which only the place of a jump can give them',
+    seconds: 8,
+    bytes: silentSiren,
+  },
 ]
 
 /**
@@ -980,6 +1086,13 @@ const dropFrameRate = async (path) => {
   await writeFile(path, bytes)
 }
 
+/** Turns what Matroska keeps for the decoder into padding of the same size. */
+const dropOpusHeader = async (path) => {
+  const bytes = await readFile(path)
+  bytes.set([0xec, 0x94], bytes.indexOf('OpusHead') - 3)
+  await writeFile(path, bytes)
+}
+
 /**
  * Moves the B-pictures that others need into temporal layer 1 and those others into layer 2. No picture of layer 1 needs
  * them, so they get the type of pictures no other one needs.
@@ -1076,6 +1189,10 @@ const cutParts = async (path, parts) => {
 
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
+  if (fixture.bytes) {
+    await writeFile(target, fixture.bytes(fixture.seconds))
+    return { ...fixture, path: target, cached: false }
+  }
   const stampPath = `${target}.spec`
   const hash = specHash(fixture)
 
@@ -1132,10 +1249,12 @@ const build = async (fixture) => {
   }
   if (fixture.renumberAac71) await renumberAac71(target)
   if (fixture.dropFrameRate) await dropFrameRate(target)
+  if (fixture.dropOpusHeader) await dropOpusHeader(target)
   if (fixture.layerHevc) await layerHevc(target)
   if (fixture.timePairs) await timePairs(target)
   if (fixture.shiftSound) await shiftSound(target)
   if (fixture.cuts) await cutParts(target, fixture.cuts)
+  if (fixture.prepend) await writeFile(target, Buffer.concat([Buffer.from(fixture.prepend), await readFile(target)]))
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }
 }

@@ -317,6 +317,59 @@ window.harness = {
     } finally { await remuxer.destroy() }
   },
 
+  /**
+   * What is heard of a song of scripts/fixtures.mjs, opened for its sound alone: from its start to its end, and for 3 s after a jump to each of
+   * `targets`. `start` is where it begins, `buffered` what a SourceBuffer has of it. A beep that is heard as a whole is [the second its pitch
+   * stands for, how many ms after it it comes].
+   */
+  async song(name, targets = [], { end, ...options } = {}) {
+    const { length, read } = await sourceFor(name, end)
+    const remuxer = await makeRemuxer({ ...common(length, read), video: 'none', ...options })
+    try {
+      const { data: header, ...init } = await remuxer.init()
+      const listen = async (chunk, seconds = Infinity) => {
+        const state = { tracks: new Map(), defaults: new Map(), editLists: 0, samples: { video: [], audio: [] }, videoFragments: [] }
+        readMp4(state, header, true)
+        const pieces = [header]
+        while (true) {
+          pieces.push(chunk.data)
+          if (chunk.data.byteLength) readMp4(state, chunk.data, true)
+          if (chunk.finished || chunk.pts + chunk.duration >= seconds) break
+          chunk = await remuxer.read()
+        }
+        const { audio } = state.samples
+        if (!audio.length) return { finished: chunk.finished, beeps: [] }
+        const start = audio[0] + init.timestampOffset
+        const source = new MediaSource()
+        const player = new Audio(URL.createObjectURL(source))
+        await new Promise((resolve) => source.addEventListener('sourceopen', resolve, { once: true }))
+        const buffer = source.addSourceBuffer(`${init.info.output.mimeType}; codecs="${init.info.output.audioMimeType}"`)
+        buffer.timestampOffset = init.timestampOffset
+        for (const piece of pieces) {
+          buffer.appendBuffer(piece)
+          await new Promise((resolve) => buffer.addEventListener('updateend', resolve, { once: true }))
+        }
+        const buffered = Array.from({ length: buffer.buffered.length }, (_, i) => [buffer.buffered.start(i), buffer.buffered.end(i)])
+        URL.revokeObjectURL(player.src)
+        const samples = (await new OfflineAudioContext(1, 1, 48_000).decodeAudioData(await new Blob(pieces).arrayBuffer())).getChannelData(0)
+        const loud = Array.from(samples.keys()).filter((i) => Math.abs(samples[i]) > 0.2)
+        const ends = loud.filter((at, i) => !(loud[i + 1] - at < 4_800))
+        const beeps = loud.filter((at, i) => !(at - loud[i - 1] < 4_800)).flatMap((from, i) => {
+          const wave = samples.subarray(from, ends[i])
+          if (wave.length < 4_300) return []
+          const pitch = wave.filter((sample, at) => sample >= 0 && wave[at - 1] < 0).length / wave.length * 48_000
+          const second = Math.round(pitch / 100) - 4
+          return [[second, Math.round((start + from / 48_000 - second) * 1000)]]
+        })
+        return { start, finished: chunk.finished, buffered, beeps }
+      }
+      const whole = await listen(await remuxer.read())
+      const jumps = []
+      for (const target of targets) jumps.push(await listen(await remuxer.seek(target), target + 3))
+      return { init, whole, jumps }
+    } finally { await remuxer.destroy() }
+  },
+
   async remux(name, { workerUrl, audioCodecs } = {}) {
     const { length, read } = await sourceFor(name)
     const remuxer = await makeRemuxer({

@@ -1000,6 +1000,79 @@ test.describe('sound alone', () => {
   })
 })
 
+test.describe('a song', () => {
+  const song = (page, name, targets, options) =>
+    page.evaluate(([name, targets, options]) => window.harness.song(name, targets, options), [name, targets, options])
+  const seconds = (from, to = 12) => Array.from({ length: to - from }, (_, i) => from + i)
+  /** the seconds that are heard, each at its time, or `delay` ms after it */
+  const heard = ({ beeps }, delay = 0) => beeps.map(([second, late]) => Math.abs(late - delay) < 10 ? second : `${second}, ${late} ms late`)
+
+  // each stands for the formats that FFmpeg reads as it reads this one, as scripts/fixtures.mjs says
+  for (const [name, { length = 12, first = 0, delay } = {}] of [
+    ['song.m4a'], ['song.flac'], ['song.mp3'], ['song.wv'], ['song.tta'], ['song.ac3'], ['song.aiff'], ['song.wav'], ['song.mka'], ['voice-message.mka'],
+    ['song.thd', { length: 0 }], ['song.shn', { length: 0 }],
+    // an encoder puts something in front of the sound, and these have no place to say so. The last two lose their first beep by it
+    ['radio.ts', { delay: 21 }], ['song.ra', { delay: 20, first: 1 }], ['song.wma', { delay: 43, first: 1 }],
+  ]) {
+    test(`is heard to its end, and from any place in it (${name})`, async ({ page }) => {
+      await open(page)
+      const { init, whole, jumps: [middle, end, start] } = await song(page, name, [6, 11.9, 0])
+      expect(init.info.output).toMatchObject({ mimeType: 'audio/mp4', videoMimeType: '' })
+      expect(init.info.input.duration).toBeCloseTo(length, 0)
+      expect(whole).toMatchObject({ finished: true, buffered: [[expect.closeTo(0, 0), expect.closeTo(12, 0)]] })
+      expect(heard(whole, delay)).toEqual(seconds(first))
+      // sound that is copied can begin some seconds earlier
+      expect(middle.start).toBeLessThanOrEqual(6)
+      expect(heard(middle, delay)).toEqual(expect.arrayContaining([6, 7]))
+      expect(heard(middle, delay)).toEqual(seconds(middle.beeps[0][0], middle.beeps.at(-1)[0] + 1))
+      expect(end.finished).toBe(true)
+      expect(end.start).toBeLessThanOrEqual(11.9)
+      expect(heard(start, delay).slice(0, 2)).toEqual(seconds(first, first + 2))
+    })
+  }
+
+  test('that is converted begins right before the place of a jump', async ({ page }) => {
+    await open(page)
+    // its frames last a second
+    const { jumps } = await song(page, 'song.tta', [5.5, 7.9])
+    expect(jumps.map(({ start }) => start)).toEqual([expect.closeTo(5.45, 1), expect.closeTo(7.85, 1)])
+  })
+
+  test('that is converted is whole from the place of a jump on', async ({ page }) => {
+    await open(page)
+    const { jumps } = await song(page, 'voice.mp3', [3, 6, 9])
+    expect(jumps.map(({ beeps }) => beeps[0]?.[0])).toEqual([3, 6, 9])
+  })
+
+  // without a time in any packet
+  for (const name of ['silence.wav']) {
+    test(`ends at its time after a jump (${name})`, async ({ page }) => {
+      await open(page)
+      for (const target of [undefined, 5.5]) {
+        const { audio } = await page.evaluate(([name, target]) => window.harness.timeline(name, { video: 'none', target, reads: 100 }), [name, target])
+        expect(audio.at(-1), `from ${target ?? 0} s`).toBeCloseTo(8, 0)
+      }
+    })
+  }
+
+  test('has no picture, and its cover is none', async ({ page }) => {
+    await open(page)
+    for (const name of ['song.m4a', 'song.flac']) {
+      const { init: { videoInfo, indexes, videoExtradata, hasAudio } } = await song(page, name)
+      expect({ videoInfo, indexes, bytes: videoExtradata.byteLength ?? 0, hasAudio }).toEqual({ videoInfo: undefined, indexes: [], bytes: 0, hasAudio: true })
+    }
+  })
+
+  test('that was cut off is heard up to there', async ({ page }) => {
+    await open(page)
+    // the decoder of Shorten ends such a file with an error
+    const { whole } = await song(page, 'song.shn', [], { end: 14_000 })
+    expect(whole.finished).toBe(true)
+    expect(heard(whole)).toEqual(seconds(0, whole.beeps.length))
+    expect(whole.beeps.length).toBeGreaterThan(5)
+  })
+})
+
 test.describe('thumbnails', () => {
   test('each keyframe decodes to the frame that belongs at that timestamp', { tag: '@both' }, async ({ page }) => {
     await open(page)

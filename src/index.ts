@@ -54,7 +54,8 @@ export type MakeTransmuxerOptions = {
   bufferSize?: number
   /**
    * Default passthrough muxes video. Software decodes YUV via readVideo and muxes audio alone. None drops the video and
-   * muxes audio alone, for a caller that only listens: no readVideo, no readKeyframe.
+   * muxes audio alone, for a caller that only listens: no readVideo, no readKeyframe. It alone opens a file without a
+   * picture, such as a song.
    */
   video?: 'passthrough' | 'software' | 'none'
   /** Input stream index of the audio track to mux; defaults to the first audio stream */
@@ -238,7 +239,7 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
 
 /** Playback session owning one serialized worker and demuxer. */
 export type Remuxer = Awaited<ReturnType<typeof makeRemuxer>>
-/** Includes input video metadata even when the mp4 output is audio only. */
+/** Includes input video metadata even when the mp4 output is audio only, for a file that has a picture. */
 export type RemuxerInitResult = Awaited<ReturnType<Remuxer['init']>>
 /** Media chunk, subtitle events and per-reader flow control. Times are in seconds. */
 export type ReadResult = Awaited<ReturnType<Remuxer['read']>>

@@ -246,7 +246,7 @@ export interface RemuxerInstance {
     }
     videoExtradata: WASMVector<number>
     hasAudio: boolean
-    videoInfo: VideoInfo
+    videoInfo?: VideoInfo
     timestampOffset: number
   }>
   delete: () => void
@@ -283,6 +283,7 @@ export type Remuxer = {
     info: {
       input: {
         audioMimeType: string
+        /** In seconds, and 0 when the file does not say. */
         duration: number
         formatName: string
         mimeType: string
@@ -300,7 +301,8 @@ export type Remuxer = {
     indexes: Index[]
     videoExtradata: ArrayBuffer
     hasAudio: boolean
-    videoInfo: VideoInfo
+    /** Undefined for a file without a picture, whose `indexes` and `videoExtradata` are empty. */
+    videoInfo?: VideoInfo
     /**
      * What the SourceBuffer's timestampOffset is set to, once, before the first append: every fragment, at load and
      * after any seek, carries each track's content time minus this.
@@ -635,7 +637,7 @@ const resolvers = {
         applyAudioIndex()
         const initResult = await remuxer.init(readToWasmRead(read))
         videoInfo = initResult.videoInfo
-        if (video === 'passthrough') await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata, initResult.videoInfo)
+        if (video === 'passthrough' && videoInfo) await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata, videoInfo)
         return initResult
       },
       initThumbnail: async (read: ReadFunction) => {
