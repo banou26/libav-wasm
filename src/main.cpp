@@ -2282,11 +2282,12 @@ public:
     }
     layout_context = sws_getCachedContext(layout_context, frame->width, frame->height, format, frame->width, frame->height,
       static_cast<AVPixelFormat>(drawable->format), SWS_BILINEAR, nullptr, nullptr, nullptr);
-    // unless told, swscale takes gray and RGB for full range and writes limited, and turns RGB into the colours of BT.601
+    // unless told, swscale takes gray and RGB for full range and writes limited, and turns RGB into the colours of BT.601. Those of a palette always
     const int full = frame->color_range == AVCOL_RANGE_JPEG;
     const int* matrix = sws_getCoefficients(AVCOL_SPC_BT709);
     if (layout_context) sws_setColorspaceDetails(layout_context, matrix, full, matrix, full, 0, 1 << 16, 1 << 16);
-    if (desc->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL)) frame->colorspace = AVCOL_SPC_BT709;
+    if (desc->flags & AV_PIX_FMT_FLAG_PAL) frame->colorspace = AVCOL_SPC_SMPTE170M;
+    else if (desc->flags & AV_PIX_FMT_FLAG_RGB) frame->colorspace = AVCOL_SPC_BT709;
     if (!layout_context || av_frame_copy_props(drawable, frame) < 0 || av_frame_get_buffer(drawable, 0) < 0 ||
         sws_scale(layout_context, frame->data, frame->linesize, 0, frame->height, drawable->data, drawable->linesize) < 0) {
       av_frame_free(&drawable);
@@ -2582,7 +2583,8 @@ public:
     if (matrix == AVCOL_SPC_UNSPECIFIED) {
       matrix = frame->width >= 1280 || frame->height > 576 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
     }
-    // An RGB source goes to YUV with the second matrix and back with the first, so both have to be the same.
+    // An RGB source goes to YUV with the second matrix and back with the first, so both have to be the same. A palette goes there with BT.601.
+    if (frame->format == AV_PIX_FMT_PAL8) matrix = AVCOL_SPC_SMPTE170M;
     const int* coefficients = sws_getCoefficients(matrix);
     sws_setColorspaceDetails(
       thumbnail_sws, coefficients, frame->color_range == AVCOL_RANGE_JPEG, coefficients, 1, 0, 1 << 16, 1 << 16

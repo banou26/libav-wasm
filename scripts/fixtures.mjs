@@ -261,6 +261,14 @@ export const FIXTURES = [
     args: ['-c:v', encoder, '-pix_fmt', layout, '-g', '5'],
     ...more,
   })),
+  ...['palette.avi', 'palette.mov'].map(name => ({
+    name,
+    why: 'a film in 8 bit has its colours in its header, and swscale turns them into those of BT.601, also above SD',
+    seconds: 4,
+    inputs: ['-f', 'lavfi', '-i', 'color=s=64x580:r=1:d=4,geq=r=200:g=40:b=40,split[a][b];[a]palettegen[p];[b][p]paletteuse'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'rawvideo'],
+  })),
   ...['libvpx', 'flv', 'h263', 'wmv1', 'wmv2', 'msmpeg4v2', 'msmpeg4'].map(encoder => ({
     name: `${encoder}-only.mkv`,
     why: 'exercise software decoders outside the mp4 passthrough list',

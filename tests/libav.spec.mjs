@@ -1203,7 +1203,7 @@ test.describe('thumbnails', () => {
   })
 
   // the last one is decoded by the browser, the others by libav
-  for (const name of ['hevc-709.mkv', 'hevc-untagged.mkv', 'rgb.nut', 'h264-untagged.mkv']) {
+  for (const name of ['hevc-709.mkv', 'hevc-untagged.mkv', 'rgb.nut', 'palette.avi', 'h264-untagged.mkv']) {
     test(`a keyframe keeps its colours: ${name}`, async ({ page }) => {
       await open(page)
       const { shots: [shot] } = await page.evaluate((n) => window.harness.thumbnails(n, [2]), name)

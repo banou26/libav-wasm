@@ -160,18 +160,22 @@ test('a thumbnail probe identifies MPEG-4 Part 2 without opening a muxer', async
   expect(result).toMatchObject({ videoMimeType: '', videoInfo: { codec: 'mpeg4', width: 320, height: 240 } })
 })
 
-test('a film in RGB keeps its colours in the layout that its pictures come in', async ({ page }) => {
-  const picture = await page.evaluate(async () => {
-    const film = await window.harness.software('rgb.mkv')
-    try {
-      await film.init()
-      const { frames: [{ chromaSubsampling, colorRange, colorMatrix, y, u, v }] } = await film.readVideo({ maxFrames: 1 })
-      return { chromaSubsampling, colorRange, colorMatrix, y: y[0], u: u[0], v: v[0] }
-    } finally { await film.destroy() }
+// a red of 200, a green of 40 and a blue of 40, which swscale turns into BT.601 where they come from a palette
+for (const [name, picture] of [
+  ['rgb.mkv', { colorRange: 'full', colorMatrix: 'bt709', y: 74, u: 110, v: 208 }],
+  ...['palette.avi', 'palette.mov'].map(name => [name, { colorRange: 'limited', colorMatrix: 'smpte170m', y: 91, u: 104, v: 198 }]),
+]) {
+  test(`a film in RGB keeps its colours in the layout that its pictures come in (${name})`, async ({ page }) => {
+    expect(await page.evaluate(async name => {
+      const film = await window.harness.software(name)
+      try {
+        await film.init()
+        const { frames: [{ chromaSubsampling, colorRange, colorMatrix, y, u, v }] } = await film.readVideo({ maxFrames: 1 })
+        return { chromaSubsampling, colorRange, colorMatrix, y: y[0], u: u[0], v: v[0] }
+      } finally { await film.destroy() }
+    }, name)).toEqual({ chromaSubsampling: '444', ...picture })
   })
-  // BT.709 for a red of 200, a green of 40 and a blue of 40
-  expect(picture).toEqual({ chromaSubsampling: '444', colorRange: 'full', colorMatrix: 'bt709', y: 74, u: 110, v: 208 })
-})
+}
 
 test('a picture has none of the columns that the film cuts off at its left', async ({ page }) => {
   const picture = await page.evaluate(async () => {
