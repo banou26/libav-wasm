@@ -896,9 +896,9 @@ export const FIXTURES = [
   },
   {
     name: 'unseen-start.mp4',
-    why: 'trimmed, so an edit list hides its first second of pictures, which lies beside the first second of sound',
-    seconds: 20,
-    inputs: ['-i', join(FIXTURE_DIR, 'h264-aac.mkv')],
+    why: 'trimmed, so an edit list hides its first second of pictures, which lies beside the first second of sound, and the first picture is too large to stay in memory',
+    seconds: 5,
+    inputs: ['-i', join(FIXTURE_DIR, 'h264-unneeded.mkv')],
     maps: ['-map', '0'],
     args: ['-c', 'copy', '-bsf:v', "setts=ts='TS-1/TB'", '-max_interleave_delta', '1'],
   },
