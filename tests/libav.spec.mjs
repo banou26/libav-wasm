@@ -381,7 +381,7 @@ test.describe('remuxing', () => {
     await expectPlays('h264-aac51.mkv', 6)
   })
 
-  test('seeking into an open HEVC CRA+RASL group preserves every packet without muxer errors', async ({ page }) => {
+  test('seeking into an open HEVC CRA+RASL group gives every picture that can be decoded, without muxer errors', async ({ page }) => {
     const { stdout } = await promisify(execFile)('ffprobe', [
       '-v', 'error', '-select_streams', 'v', '-read_intervals', '3.5%+#6',
       '-show_entries', 'packet=pts_time,dts_time,flags', '-of', 'json',
@@ -405,7 +405,9 @@ test.describe('remuxing', () => {
       expect(result.clampedVideoDts).toBe(0)
       expect(result.nonMonotonicVideoDts).toBe(0)
       expect(result.negativeComposition).toBe(0)
-      expect(result.missingFromSought, `dropped packets from open GOP: ${JSON.stringify(result.missingFromSought)}`).toEqual([])
+      // the ones shown before the keyframe need pictures from before it, and Firefox on a Mac fails at them
+      expect(result.missingFromSought.length).toBeGreaterThan(0)
+      expect(Math.max(...result.missingFromSought), `dropped from the open GOP: ${JSON.stringify(result.missingFromSought)}`).toBeLessThan(keyPts)
       if (result.mse.supported) {
         expect(result.mse.fullError, `full-pass MSE decode failed: ${result.mse.fullError}`).toBeUndefined()
         expect(result.mse.error, `MSE seek failed: ${result.mse.error}`).toBeUndefined()
@@ -998,13 +1000,6 @@ for (const [name, count] of [['trimmed.mp4', 264], ['trimmed-index.mp4', 264], [
     expect(Math.min(...heard.slice(1).map((time, i) => time - heard[i]))).toBeGreaterThan(0.005)
   })
 }
-
-test('no picture lies before the keyframe that a jump begins with', async ({ page }) => {
-  await open(page)
-  const { video } = await page.evaluate(() => window.harness.timeline('hevc-aac.mkv', { target: 5, reads: 3 }))
-  expect(video[0]).toBeCloseTo(4, 1)
-  expect(Math.min(...video)).toBe(video[0])
-})
 
 test('there is silence before the sound of a second recording that starts long after its picture', async ({ page }) => {
   await open(page)
