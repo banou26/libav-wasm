@@ -8,7 +8,7 @@
 
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { appendFile, mkdir, readFile, writeFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -906,9 +906,15 @@ ${chapters.map(([title, start], index) => `  <ChapterAtom><ChapterUID>${(edition
 </Chapters>
 `
 
-/** the spec decides the bytes, so its hash decides whether a cached fixture is still valid */
-const specHash = (fixture) =>
-  createHash('sha256').update(JSON.stringify([fixture.inputs, fixture.args, fixture.seconds, fixture.subtitles, fixture.cover, fixture.maps, SECOND_STEP, ...(fixture.chapters ? [fixture.chapters, fixture.defaultEdition] : []), ...(fixture.renumberAac71 ? ['renumberAac71'] : []), ...(fixture.dropFrameRate ? ['dropFrameRate'] : []), ...(fixture.layerHevc ? ['layerHevc'] : []), ...(fixture.stream ? [String(fixture.stream)] : []), ...(fixture.timePairs ? ['timePairs'] : []), ...(fixture.shiftSound ? ['shiftSound'] : []), ...(fixture.attachment ? [fixture.attachment] : []), ...(fixture.then ? [fixture.then] : [])])).digest('hex').slice(0, 16)
+const source = readFileSync(fileURLToPath(import.meta.url), 'utf8')
+const helpers = source.slice(0, source.indexOf('export const FIXTURES')) + source.slice(source.indexOf('export const LARGE_FIXTURE'))
+
+/** A film is made again once its entry, a film that it is made from, or anything outside the list has changed. */
+const specHash = ({ why, ...fixture }) => {
+  const entry = JSON.stringify(fixture, (_, value) => typeof value === 'function' ? String(value) : value)
+  const parents = FIXTURES.filter(({ name }) => entry.includes(`/${name}"`))
+  return createHash('sha256').update([helpers, entry, ...parents.map(specHash)].join()).digest('hex').slice(0, 16)
+}
 
 /** an element id keeps its length marker, a size drops it */
 const vint = (bytes, at, keepMarker) => {
