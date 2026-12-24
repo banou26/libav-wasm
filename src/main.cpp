@@ -2869,7 +2869,9 @@ public:
     const int64_t decoded_at = min(first_seen, seen->packet->dts);
     for (auto it = cut_video.begin(); it != seen; ++it) it->packet->dts = decoded_at - (seen - it) * step;
 
-    const auto end = find_if_not(cut_video.rbegin(), cut_video.rend(), is_unseen).base();
+    // a keyframe can follow right on pictures that are stored behind the first that is seen and shown before it
+    const auto waits_on = [&](const QueuedVideo& item) { return is_unseen(item) && item.packet->pts >= first_seen; };
+    const auto end = find_if_not(cut_video.rbegin(), cut_video.rend(), waits_on).base();
     std::vector<QueuedVideo> shown(cut_video.begin(), end);
     sort(shown.begin(), shown.end(), [](const QueuedVideo& a, const QueuedVideo& b) { return a.packet->pts < b.packet->pts; });
     const auto first = stable_partition(shown.begin(), shown.end(), is_unseen);

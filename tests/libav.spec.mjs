@@ -982,7 +982,9 @@ for (const [name, end, back] of [['joined-aac.mkv', 3.5, 14.5], ['joined-mp3.mkv
   })
 }
 
-for (const [name, count, target] of [['trimmed.mp4', 264], ['trimmed-index.mp4', 264], ['two-cuts.mp4', 96], ['recording.mkv', 144], ['recording.mkv', 144, 1]]) {
+for (const [name, count, groups, target] of [
+  ['trimmed.mp4', 264, 1], ['trimmed-index.mp4', 241, 1], ['two-cuts.mp4', 96, 4], ['recording.mkv', 144, 1], ['recording.mkv', 144, 1, 1],
+]) {
   test(`a film that was cut without encoding shows and sounds as it was cut (${name}${target ? ' after a jump' : ''})`, async ({ page }) => {
     await open(page)
     const { video, audio } = await page.evaluate(([name, target]) => window.harness.timeline(name, { reads: 100, target }), [name, target])
@@ -995,6 +997,8 @@ for (const [name, count, target] of [['trimmed.mp4', 264], ['trimmed-index.mp4',
     expect(shown.length).toBe(count)
     expect(Math.min(...shown)).toBeGreaterThan(0.038)
     expect(Math.max(...shown.slice(0, -1))).toBeLessThan(0.045)
+    // those from before a cut are together, and so are those from behind its end that the last pictures need
+    expect(steps.filter((step, i) => step <= 0.005 && steps[i + 1] > 0.005).length).toBe(groups)
     const heard = audio.filter((time) => time >= 0)
     expect(heard.length).toBeCloseTo(count * 1001 / 24000 / 1024 * 48000, -1)
     expect(Math.min(...heard.slice(1).map((time, i) => time - heard[i]))).toBeGreaterThan(0.005)

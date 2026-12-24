@@ -518,9 +518,9 @@ export const FIXTURES = [
   },
   {
     name: 'trimmed-index.mp4',
-    why: 'the same with an index, where FFmpeg marks the hidden pictures itself',
+    why: 'the same with an index, where FFmpeg marks the hidden pictures itself, cut at the last one before a keyframe: two of them are stored behind it',
     seconds: 11,
-    inputs: ['-ss', '9', '-i', join(FIXTURE_DIR, 'h264-bframes-aac.mkv')],
+    inputs: ['-ss', '9.96', '-i', join(FIXTURE_DIR, 'h264-bframes-aac.mkv')],
     maps: ['-map', '0'],
     args: ['-c', 'copy'],
   },
