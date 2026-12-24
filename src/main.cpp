@@ -163,7 +163,14 @@ struct Colours {
   AVColorSpace matrix = AVCOL_SPC_UNSPECIFIED;
 
   static Colours of(const AVCodecParameters* par) { return { par->color_primaries, par->color_trc, par->color_space }; }
-  static Colours of(const AVFrame* frame) { return { frame->color_primaries, frame->color_trc, frame->colorspace }; }
+  /** ProRes writes 0 for what it does not know. That is the matrix of RGB, and stands for nothing in the other two. */
+  static Colours of(const AVFrame* frame) {
+    return {
+      frame->color_primaries ? frame->color_primaries : AVCOL_PRI_UNSPECIFIED,
+      frame->color_trc ? frame->color_trc : AVCOL_TRC_UNSPECIFIED,
+      frame->colorspace ? frame->colorspace : AVCOL_SPC_UNSPECIFIED,
+    };
+  }
   Colours or_else(const Colours& other) const {
     return {
       primaries == AVCOL_PRI_UNSPECIFIED ? other.primaries : primaries,

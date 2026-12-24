@@ -155,6 +155,19 @@ test('older films, those of film editing and those without loss come out as ffmp
   }
 })
 
+test('a film that does not know its colours names none', async ({ page }) => {
+  const said = await page.evaluate(async () => {
+    const film = await window.harness.software('prores.mov')
+    try {
+      const { videoInfo } = await film.init()
+      const { frames: [picture] } = await film.readVideo({ maxFrames: 1 })
+      return [videoInfo, picture].map(({ colorMatrix, colorPrimaries, colorTransfer }) => [colorMatrix, colorPrimaries, colorTransfer].join())
+    } finally { await film.destroy() }
+  })
+  // ProRes has the number that stands for RGB in other films
+  expect(said).toEqual(Array(2).fill('unknown,unknown,unknown'))
+})
+
 test('a thumbnail probe identifies MPEG-4 Part 2 without opening a muxer', async ({ page }) => {
   const result = await page.evaluate(() => window.harness.probe('mpeg4-dual.mkv'))
   expect(result).toMatchObject({ videoMimeType: '', videoInfo: { codec: 'mpeg4', width: 320, height: 240 } })
