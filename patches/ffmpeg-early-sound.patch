@@ -1,0 +1,25 @@
+The sound of a film can lie 10 s and more before its pictures: FFmpeg's muxer waits no longer for an encoder that keeps
+pictures to itself, as SVT-AV1 does on many cores. FFmpeg reads an MP4 in the order of the file only while its tracks are
+within a second of each other. Beyond that it goes back and forth between them for every picture, and reads 5.7 GB to play
+75 MB. Sound that comes first in the file may be 30 s ahead now. Still the case in FFmpeg 9.1.
+
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -10383,12 +10383,15 @@
+             AVIndexEntry *current_sample = &avsti->index_entries[msc->current_sample];
+             int64_t dts = av_rescale(current_sample->timestamp, AV_TIME_BASE, msc->time_scale);
+             uint64_t dtsdiff = best_dts > dts ? best_dts - (uint64_t)dts : ((uint64_t)dts - best_dts);
++            /* how far the one that comes first in the file may be ahead of the other */
++            AVStream *first = !sample || current_sample->pos < sample->pos ? avst : *st;
++            uint64_t lead = first->codecpar->codec_type == AVMEDIA_TYPE_AUDIO ? 30 * AV_TIME_BASE : AV_TIME_BASE;
+             av_log(s, AV_LOG_TRACE, "stream %d, sample %d, dts %"PRId64"\n", i, msc->current_sample, dts);
+             if (!sample || (no_interleave && current_sample->pos < sample->pos) ||
+                 ((s->pb->seekable & AVIO_SEEKABLE_NORMAL) &&
+                  ((msc->pb != s->pb && dts < best_dts) || (msc->pb == s->pb && dts != AV_NOPTS_VALUE &&
+-                 ((dtsdiff <= AV_TIME_BASE && current_sample->pos < sample->pos) ||
+-                  (dtsdiff > AV_TIME_BASE && dts < best_dts)))))) {
++                 ((dtsdiff <= lead && current_sample->pos < sample->pos) ||
++                  (dtsdiff > lead && dts < best_dts)))))) {
+                 sample = current_sample;
+                 best_dts = dts;
+                 *st = avst;

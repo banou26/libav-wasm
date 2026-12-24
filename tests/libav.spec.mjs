@@ -396,6 +396,13 @@ for (const name of ['h264-aac.mkv', 'h264-aac.mp4']) {
   })
 }
 
+test('an mp4 whose sound lies long before its pictures is read once, and not back and forth', async ({ page }) => {
+  await open(page)
+  const offsets = await page.evaluate(() => window.harness.openReads('early-sound.mp4', 16_384, Infinity))
+  // its index is at the end, and FFmpeg reads that first
+  expect(offsets.filter((offset, i) => offset < offsets[i - 1]).length, `read at ${offsets}`).toBeLessThan(4)
+})
+
 test('a reader that answers more than it was asked for changes nothing', async ({ page }) => {
   await open(page)
   const [exact, overlong] = await page.evaluate(async () => [

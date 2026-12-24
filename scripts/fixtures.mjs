@@ -872,6 +872,14 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-x264-params', 'sync-lookahead=250:threads=2', '-c:a', 'flac'],
   },
   {
+    name: 'early-sound.mp4',
+    why: 'the same in an mp4, whose tracks FFmpeg reads side by side, however far apart they lie in the file',
+    seconds: 20,
+    inputs: ['-i', join(FIXTURE_DIR, 'h264-aac.mkv')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy', '-bsf:v', "noise=drop='lt(pts*tb,8)',setts=ts='TS-8/TB'", '-max_interleave_delta', '1'],
+  },
+  {
     name: 'h264-vorbis.mkv',
     why: 'mp4 cannot carry vorbis at all, so it has to re-encode rather than be dropped',
     seconds: 20,

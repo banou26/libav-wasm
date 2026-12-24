@@ -447,15 +447,15 @@ window.harness = {
     } finally { await Promise.all([remuxer.destroy(), thumbnailer.destroy()]) }
   },
 
-  /** where a file is read from to open it and play its first fragment */
-  async openReads(name, bufferSize) {
+  /** where a file is read from to open it and play its first fragments */
+  async openReads(name, bufferSize, fragments = 1) {
     const { length, read } = await sourceFor(name)
     const offsets = []
     const traced = (offset, size) => { offsets.push(offset); return read(offset, size) }
     const remuxer = await makeRemuxer({ ...common(length, traced), bufferSize })
     try {
       await remuxer.init()
-      await remuxer.read()
+      while (fragments-- && !(await remuxer.read()).finished);
       return offsets
     } finally { await remuxer.destroy() }
   },
