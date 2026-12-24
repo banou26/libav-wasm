@@ -331,6 +331,17 @@ public:
   static constexpr size_t QUEUE_BYTES = 32 * 1024 * 1024;
   PacketQueue video_packets, audio_packets;
   Packet blocked_packet;
+  /** Whether this film is known to have sound that lies ahead of its pictures. */
+  bool sound_ahead = false;
+  /** What find_sound() leaves to read_packet() where the reader is. */
+  struct Place {
+    bool searched = false;
+    /** The packets it has read. */
+    deque<Packet> packets;
+    /** Where the keyframe lies in the file up to which pictures are left out, and sound before `sound_from`. -1 for none. */
+    int64_t keyframe = -1;
+    double sound_from = 0;
+  } place;
 
   // The streaming decoder and thumbnailer each own a separate Remuxer instance.
   const AVCodec *video_decoder_avc = nullptr;
@@ -1900,6 +1911,7 @@ public:
     clear_video_queues();
     av_packet_free(&pending_audio);
     waiting_audio.clear();
+    place = {};
     audio_end = INFINITY;
     unseen_until = 0;
     newest_picture = -INFINITY;
@@ -1985,7 +1997,7 @@ public:
       if (!pkt) {
         pkt.reset(av_packet_alloc());
         if (!pkt) throw bad_alloc();
-        int ret = av_read_frame(input_format_context, pkt.get());
+        int ret = read_packet(pkt.get());
         if (ret == AVERROR(EAGAIN)) continue;
         if (ret == AVERROR_EOF) demux_eof = true;
         if (ret < 0) return ret;
@@ -2025,7 +2037,72 @@ public:
   double packet_ms(const AVPacket* pkt) {
     const int64_t time = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
     if (time == AV_NOPTS_VALUE) return INFINITY;
-    return content_seconds(time, input_format_context->streams[video_stream_index]->time_base) * 1000;
+    return content_seconds(time, input_format_context->streams[pkt->stream_index]->time_base) * 1000;
+  }
+
+  int read_packet(AVPacket* pkt) {
+    if (audio_index >= 0 && video_stream_index >= 0 && !exchange(place.searched, true))
+      if (const int ret = find_sound(); ret < 0) return ret;
+    for (;;) {
+      if (place.packets.empty()) {
+        if (const int ret = av_read_frame(input_format_context, pkt); ret < 0) return ret;
+      } else {
+        av_packet_move_ref(pkt, place.packets.front().get());
+        place.packets.pop_front();
+      }
+      const bool picture = pkt->stream_index == video_stream_index;
+      if (picture && pkt->pos >= place.keyframe) place.keyframe = -1;
+      if (place.keyframe < 0 || (!picture && packet_ms(pkt) >= place.sound_from)) return 0;
+      av_packet_unref(pkt);
+    }
+  }
+
+  /**
+   * FFmpeg's muxer waits for a picture only until it holds 10 s of sound. So a film from an encoder that keeps more pictures to
+   * itself, as SVT-AV1 does on many cores, has its sound seconds ahead of them in the file, and what follows a keyframe lacks the
+   * sound of the next seconds. This goes back until the sound is there, and has the pictures before the keyframe left out.
+   */
+  int find_sound() {
+    const auto base = input_format_context->streams[video_stream_index]->time_base;
+    const double target = heard_from * 1000;
+    for (double from = target; from > target - 30000;) {
+      double keyframe = INFINITY, picture = -INFINITY, sound = INFINITY;
+      int64_t pos = -1;
+      // no further than read() goes in any case
+      while (picture == -INFINITY || (pos >= 0 && sound == INFINITY && picture < keyframe + FRAGMENT_SECONDS * 1000)) {
+        Packet pkt(av_packet_alloc());
+        if (!pkt) throw bad_alloc();
+        if (const int ret = av_read_frame(input_format_context, pkt.get()); ret < 0) return ret == AVERROR_EOF ? 0 : ret;
+        const double time = packet_ms(pkt.get());
+        if (pkt->stream_index == audio_index) sound = min(sound, time);
+        if (pkt->stream_index == video_stream_index) {
+          if (picture == -INFINITY && time < INFINITY && pkt->flags & AV_PKT_FLAG_KEY) {
+            keyframe = time;
+            pos = pkt->pos;
+          }
+          picture = max(picture, time);
+        }
+        place.packets.push_back(std::move(pkt));
+      }
+      // it is here, or there is no keyframe to begin with, or it has ended
+      if (sound < target + 500 || pos < 0 || (sound == INFINITY && from < target)) break;
+      sound_ahead |= sound < INFINITY && sound > picture + 500;
+      if (!sound_ahead) break;
+
+      if (from == target) {
+        place.keyframe = pos;
+        place.sound_from = min(keyframe, target);
+      }
+      place.packets.clear();
+      // as far as the sound is ahead, or those 10 s where none comes
+      from = min(from - clamp(sound - keyframe, 500.0, 10000.0), keyframe - 1);
+      // only the index of the sound leads to what lies before the first picture
+      if (from <= 0) return av_seek_frame(input_format_context, audio_index,
+        offset_in(input_format_context->streams[audio_index]->time_base), AVSEEK_FLAG_BACKWARD);
+      const int64_t earlier = offset_in(base) + av_rescale_q(from * 1000, AV_TIME_BASE_Q, base);
+      if (const int ret = av_seek_frame(input_format_context, video_stream_index, earlier, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
+    }
+    return 0;
   }
 
   /** Of a packet as the input hands it out, before `to_content_time()`. */
@@ -2088,6 +2165,7 @@ public:
     video_packets = {};
     audio_packets = {};
     blocked_packet.reset();
+    place = {};
     demux_eof = false;
     jumped = false;
     newest_ms = -INFINITY;
@@ -3060,7 +3138,7 @@ public:
           }
         } else {
           packet = av_packet_alloc();
-          ret = av_read_frame(input_format_context, packet);
+          ret = read_packet(packet);
         }
         if (ret < 0) {
           av_packet_free(&packet);
@@ -3347,6 +3425,7 @@ public:
     av_packet_free(&packet);
 
     reset_fragment();
+    heard_from = timestamp - 0.05;
     write_vector.clear();
     subtitles.clear();
 
@@ -3395,7 +3474,6 @@ public:
 
     // fragments are cut on length only while the caller is still assembling this seek
     cut_on_length_until = timestamp + SEEK_FRAGMENT_WINDOW;
-    heard_from = timestamp - 0.05;
 
     if (software && audio_index < 0) {
       ReadResult result;

@@ -616,13 +616,15 @@ test.describe('seeking', { tag: '@both' }, () => {
    * It left eof_reached as well, and with that set avio_seek refuses to go a short way forward. So in mpegts, where a seek
    * reads its way to the target, one that replaced another failed as cancelled for some of the reads it could interrupt.
    */
-  test('a seek that replaces a waiting one answers what it answers alone', async ({ page }) => {
-    await open(page)
-    const [alone, ...answers] = await page.evaluate((reads) =>
-      window.harness.replacedSeeks('h264-aac.ts', { bufferSize: 16_384, target: 10, next: 10.02, reads }), withoutJSPI() ? 2 : 14)
-    expect(alone).toMatch(/^[0-9a-f]{64}$/)
-    expect(answers).toEqual(answers.map(() => alone))
-  })
+  for (const [name, target, next] of [['h264-aac.ts', 10, 10.02], ['early-sound.mkv', 9, 5]]) {
+    test(`a seek that replaces a waiting one answers what it answers alone (${name})`, async ({ page }) => {
+      await open(page)
+      const [alone, ...answers] = await page.evaluate(([name, target, next, reads]) =>
+        window.harness.replacedSeeks(name, { bufferSize: 16_384, target, next, reads }), [name, target, next, withoutJSPI() ? 2 : 14])
+      expect(alone).toMatch(/^[0-9a-f]{64}$/)
+      expect(answers).toEqual(answers.map(() => alone))
+    })
+  }
 
   /**
    * A seek must not re-read the container header.
@@ -665,6 +667,31 @@ test.describe('seeking', { tag: '@both' }, () => {
       expect(Math.max(...back.offsets) - Math.min(...back.offsets), `read at ${back.offsets}`).toBeLessThan(length * 0.1)
     })
   }
+
+  // beside its picture, and alone
+  for (const video of ['passthrough', 'software']) {
+    test(`the sound of a place comes with it, also when the film holds it long before its picture (${video})`, async ({ page }) => {
+      await open(page)
+      for (const [name, keyframe, options] of [
+        ['early-sound.mkv', 0, {}], ['early-sound.mkv', 0, { target: 0 }], ['early-sound.mkv', 4, { target: 5 }], ['early-sound.mkv', 10, { target: 11 }],
+        // no sound at all comes for seconds behind the picture at 8 s, and only the start has shown why
+        ['held-pictures.mkv', 0, {}], ['held-pictures.mkv', 8, { via: 0, target: 9 }],
+      ]) {
+        const { audio, video: [picture = keyframe] } = await page.evaluate(([name, options]) =>
+          window.harness.timeline(name, options), [name, { ...options, video }])
+        expect(audio[0], `the sound of ${name} after a jump to ${options.target}`).toBeCloseTo(keyframe, 0)
+        expect(picture).toBeCloseTo(keyframe, 2)
+      }
+    })
+  }
+
+  // or a film that is silent from somewhere on would be read again from seconds before with every jump
+  test('a jump to a place without sound does not go back for it', async ({ page }) => {
+    await open(page)
+    const { steps: [{ offsets }] } = await page.evaluate(() => window.harness.seek('long-hole.mkv', [30], { bufferSize: 1_024 }))
+    expect(offsets.length).toBeGreaterThan(1)
+    expect(offsets).toEqual(offsets.toSorted((a, b) => a - b))
+  })
 })
 
 /**

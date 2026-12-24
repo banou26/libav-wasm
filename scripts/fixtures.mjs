@@ -848,6 +848,21 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'flac'],
   },
   {
+    name: 'early-sound.mkv',
+    why: 'the sound lies 8 s before its picture, as FFmpeg writes it behind an encoder that keeps 18 s of pictures to itself',
+    seconds: 20,
+    inputs: ['-i', join(FIXTURE_DIR, 'h264-flac.mkv')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy', '-bsf:v', "noise=drop='lt(pts*tb,8)',setts=ts='TS-8/TB'", '-max_interleave_delta', '1'],
+  },
+  {
+    name: 'held-pictures.mkv',
+    why: 'an encoder that kept all of its pictures until the end: FFmpeg had written 10 s of sound by then, and the first 10 s of pictures follow',
+    seconds: 20,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-x264-params', 'sync-lookahead=250:threads=2', '-c:a', 'flac'],
+  },
+  {
     name: 'h264-vorbis.mkv',
     why: 'mp4 cannot carry vorbis at all, so it has to re-encode rather than be dropped',
     seconds: 20,

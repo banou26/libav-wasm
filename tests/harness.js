@@ -243,9 +243,10 @@ window.harness = {
 
   /**
    * Where the bytes put each sample, with the init segment's `timestampOffset` added as a SourceBuffer would: from
-   * the start of the file, or from a seek to `target`, over that call and `reads` more. `track` is another sound for that seek.
+   * the start of the file, or from a seek to `target`, over that call and `reads` more. `track` is another sound for that seek,
+   * and `via` a place to go to first.
    */
-  async timeline(name, { target, reads = 2, audioCodecs, video, end, track } = {}) {
+  async timeline(name, { via, target, reads = 2, audioCodecs, video, end, track } = {}) {
     const { length, read } = await sourceFor(name, end)
     const remuxer = await makeRemuxer({ ...common(length, read), ...(audioCodecs ? { audioCodecs } : {}), ...(video ? { video } : {}) })
     try {
@@ -262,6 +263,7 @@ window.harness = {
         audioFragments.push(state.samples.audio.slice(before).map((time) => time + offset))
       }
       if (track) await remuxer.setAudioStreamIndex(track)
+      if (via !== undefined) await remuxer.seek(via)
       if (target !== undefined) take(await remuxer.seek(target))
       for (let i = 0; i < reads; i++) {
         const chunk = await remuxer.read()
