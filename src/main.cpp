@@ -457,6 +457,25 @@ public:
   // a DTS arrives so we can backfill strictly increasing DTSs below it instead of letting movenc guess too high.
   std::deque<QueuedVideo> unset_video_dts;
   std::deque<QueuedVideo> ready_video;
+  /**
+   * A clip that was cut without encoding still has every picture from the keyframe before the cut on, marked as not to be seen, and as many
+   * behind its end as the last ones need. A browser drops what lies before 0, and with that keyframe all up to the next one. So the unseen
+   * pictures wait here for the first that is seen, and each of them lasts an instant right before it.
+   */
+  std::deque<QueuedVideo> cut_video;
+  size_t cut_video_bytes = 0;
+  /** Since the start or the last seek, in the time base of the output. */
+  int64_t first_keyframe = AV_NOPTS_VALUE;
+  /** Of the pictures that wait, in the time base of the output. INT64_MAX as long as all of them are unseen. */
+  int64_t first_seen = INT64_MAX;
+  /** Where that one was put, in seconds of the content. A player has to start there to show it. */
+  double seen_from = -INFINITY;
+  /** Where the only keyframe is minutes before the cut, a browser would not take them all. */
+  static constexpr size_t MAX_CUT_VIDEO_BYTES = 32 << 20;
+  /** In microseconds, how long each of them lasts. */
+  static constexpr int64_t INSTANT = 10;
+  /** In microseconds, from the first of them to the one that is seen. Chrome leaves out a picture within 1 ms of another. */
+  static constexpr int64_t APART = 2000;
   AVPacket* pending_audio = nullptr;
 
   /**
@@ -1298,6 +1317,9 @@ public:
       av_packet_free(&item.packet);
     }
     ready_video.clear();
+    drop_cut_video();
+    seen_from = -INFINITY;
+    first_keyframe = AV_NOPTS_VALUE;
   }
 
   void destroy_output() {
@@ -2789,6 +2811,93 @@ public:
     unset_video_dts.clear();
   }
 
+  /** The demuxer marks them where the film has an index, and leaves a time before 0 where it comes in fragments. */
+  static bool is_unseen(const QueuedVideo& item) {
+    return item.packet->flags & AV_PKT_FLAG_DISCARD || (item.packet->pts < 0 && item.packet->pts != AV_NOPTS_VALUE);
+  }
+
+  /**
+   * HEVC stores pictures behind a keyframe that are shown before it, and most of them need ones from before the keyframe. At the start and
+   * after a jump those are missing. Most browsers pass over such pictures, the film fails in Firefox on a Mac.
+   */
+  bool is_undecodable(const QueuedVideo& item, const AVCodecParameters* par) const {
+    return par->codec_id == AV_CODEC_ID_HEVC && item.packet->pts != AV_NOPTS_VALUE && item.packet->pts < first_keyframe
+      && (heard_from > 0 || is_unseen(item));
+  }
+
+  static int64_t ticks(int64_t microseconds, AVRational time_base) {
+    return av_rescale_q_rnd(microseconds, AV_TIME_BASE_Q, time_base, AV_ROUND_UP);
+  }
+
+  /** Whether the picture waits, here or behind others that did. */
+  bool hold_cut_video(const QueuedVideo& item) {
+    const AVPacket* pkt = item.packet;
+    if (pkt->flags & AV_PKT_FLAG_KEY && !cut_video.empty()) {
+      place_cut_video();
+      // What is left needs to be there only for pictures that are stored after the keyframe and shown before it. An unseen one has none
+      // of those that is seen, and what is shown after a seen one belongs to the end of the cut before.
+      if (is_unseen(item) || (!cut_video.empty() && cut_video.front().packet->pts >= pkt->pts)) drop_cut_video();
+    }
+    if (cut_video.empty() && !is_unseen(item)) {
+      if (ready_video.empty()) return false;
+      ready_video.push_back(item);
+      return true;
+    }
+    cut_video.push_back(item);
+    cut_video_bytes += pkt->size;
+    if (!is_unseen(item)) first_seen = min(first_seen, pkt->pts);
+    // none is shown before the time it is decoded at, so what comes later belongs behind these
+    if (first_seen != INT64_MAX && pkt->dts - first_seen > ticks(INSTANT * cut_video.size() + APART, item.out_time_base)) place_cut_video();
+    if (cut_video_bytes > MAX_CUT_VIDEO_BYTES) release_cut_video(cut_video.end());
+    return true;
+  }
+
+  /** Gives the unseen pictures their instants before the first that is seen. Those behind the last that is seen wait on. */
+  void place_cut_video() {
+    if (first_seen == INT64_MAX) return;
+    const AVRational base = cut_video.front().out_time_base;
+    const int64_t step = ticks(INSTANT, base);
+    const auto seen = find_if_not(cut_video.begin(), cut_video.end(), is_unseen);
+    const int64_t decoded_at = min(first_seen, seen->packet->dts);
+    for (auto it = cut_video.begin(); it != seen; ++it) it->packet->dts = decoded_at - (seen - it) * step;
+
+    const auto end = find_if_not(cut_video.rbegin(), cut_video.rend(), is_unseen).base();
+    std::vector<QueuedVideo> shown(cut_video.begin(), end);
+    sort(shown.begin(), shown.end(), [](const QueuedVideo& a, const QueuedVideo& b) { return a.packet->pts < b.packet->pts; });
+    const auto first = stable_partition(shown.begin(), shown.end(), is_unseen);
+    int64_t next = first_seen;
+    for (auto it = shown.begin(); it != shown.end(); ++it) {
+      if (it == first) {
+        next = max(next, first_seen + ticks(APART, base));
+        seen_from = next * av_q2d(base);
+      }
+      it->packet->pts = it < first ? next : max(it->packet->pts, next);
+      next = it->packet->pts + step;
+    }
+    release_cut_video(end);
+  }
+
+  void release_cut_video(std::deque<QueuedVideo>::iterator end) {
+    ready_video.insert(ready_video.end(), cut_video.begin(), end);
+    cut_video.erase(cut_video.begin(), end);
+    cut_video_bytes = 0;
+    for (const auto& item : cut_video) cut_video_bytes += item.packet->size;
+    first_seen = INT64_MAX;
+  }
+
+  void drop_cut_video() {
+    for (auto& item : cut_video) av_packet_free(&item.packet);
+    cut_video.clear();
+    release_cut_video(cut_video.end());
+  }
+
+  /** A film in which no picture is seen plays as it is. */
+  void end_cut_video() {
+    place_cut_video();
+    if (last_video_dts == AV_NOPTS_VALUE && ready_video.empty()) release_cut_video(cut_video.end());
+    drop_cut_video();
+  }
+
   int flush_pending_video(int64_t next_dts) {
     if (!pending_video.packet) return 0;
     set_lookahead_duration(pending_video.packet, next_dts);
@@ -2881,6 +2990,10 @@ public:
               resolve_unset_video_dts(AV_NOPTS_VALUE);
               continue;
             }
+            if (!cut_video.empty()) {
+              end_cut_video();
+              continue;
+            }
             // Once, and only once. av_write_trailer frees and NULLs s->priv_data on its way out
             // (lavf mux.c), so a second call reaches movenc with a null MOVMuxContext and dereferences
             // it. Under emcc without SAFE_HEAP that reads as zeros rather than trapping, which clears
@@ -2941,6 +3054,11 @@ public:
         packet->stream_index = streams_list[packet->stream_index];
 
         if (in_stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+          // the second of sound before another cut, for a decoder to get going. One that runs here leaves it out by itself
+          if (packet->flags & AV_PKT_FLAG_DISCARD && !needs_audio_transcoding && audio_end != INFINITY && audio_time(packet) < audio_end) {
+            av_packet_free(&packet);
+            continue;
+          }
           waiting_audio.emplace_back(packet);
           packet = nullptr;
           write_audio();
@@ -2962,6 +3080,12 @@ public:
         };
         packet = nullptr;
 
+        if (first_keyframe == AV_NOPTS_VALUE && video_item.packet->flags & AV_PKT_FLAG_KEY) first_keyframe = video_item.packet->pts;
+        if (is_undecodable(video_item, in_stream->codecpar)) {
+          av_packet_free(&video_item.packet);
+          continue;
+        }
+
         if (video_item.packet->dts == AV_NOPTS_VALUE) {
           unset_video_dts.push_back(video_item);
           if (unset_video_dts.size() >= MAX_UNSET_VIDEO_DTS) {
@@ -2974,6 +3098,7 @@ public:
           ready_video.push_back(video_item);
           continue;
         }
+        if (hold_cut_video(video_item)) continue;
       }
 
       AVPacket* vpkt = video_item.packet;
@@ -3039,7 +3164,7 @@ public:
         frag_max_pts = AV_NOPTS_VALUE;
       }
 
-      pending_video = { vpkt, packet_pts_seconds, packet_pos, packet_seconds, out_time_base };
+      pending_video = { vpkt, max(packet_pts_seconds, seen_from), packet_pos, packet_seconds, out_time_base };
 
       if (wrote) {
         wrote = false;
