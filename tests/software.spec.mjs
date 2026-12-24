@@ -605,6 +605,12 @@ test('a jump to a picture that needs others shows the same, whatever was shown b
   expect(again).toEqual(first)
 })
 
+test('the pictures behind some that an AVI left out keep their times after a jump', async ({ page }) => {
+  const [whole, after] = await page.evaluate(() => Promise.all([{ from: 3_200 }, { seek: 3.2 }].map(async options =>
+    (await window.harness.follow('left-out.avi', { ...options, first: true })).pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256]))))
+  expect(after[0]).toEqual(whole.find(([ptsMs]) => ptsMs === 3_200))
+})
+
 // a Flash film whose sound starts before its picture, and a raw stream, which has no times
 for (const [name, count] of [['flash.flv', 60], ['raw.264', 30]]) {
   test(`a film that refuses a jump to its start plays from its first picture, and does so again (${name})`, async ({ page }) => {

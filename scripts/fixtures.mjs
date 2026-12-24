@@ -917,6 +917,16 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-filter:a', 'aselect=0', '-c:a', 'aac'],
   },
   {
+    name: 'left-out.avi',
+    why: 'a recorder was too slow for half a second of pictures before the keyframe at 1.9 s. An AVI has an empty packet for each',
+    seconds: 6,
+    inputs: inputs(),
+    args: [
+      '-filter:v', `${colourByTime},select='not(between(t,1.4,1.85))'`, '-fps_mode', 'vfr', '-force_key_frames', 'expr:gte(t,n_forced*1.9)',
+      '-g', '100', '-sc_threshold', '1000000000', '-c:v', 'mpeg4', '-q:v', '4', '-c:a', 'ac3',
+    ],
+  },
+  {
     name: 'early-sound.mp4',
     why: 'the same with 8 s in an mp4, whose tracks FFmpeg reads side by side, however far apart they lie in the file',
     seconds: 20,

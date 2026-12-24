@@ -1,0 +1,32 @@
+An AVI has an empty packet for a picture that was left out, and the one before it stays. After a jump FFmpeg could begin to read
+before the place that it had looked up the time of, and counted the empty packets up to there a second time: every picture from
+there on came too late. Still the case in FFmpeg 9.1.
+
+--- a/libavformat/avidec.c
++++ b/libavformat/avidec.c
+@@ -68,6 +68,7 @@
+     AVBufferRef *sub_buffer;
+ 
+     int64_t seek_pos;
++    int64_t counted_pos;  /* frame_offset has counted the empty chunks before it */
+ } AVIStream;
+ 
+ typedef struct AVIContext {
+@@ -1361,7 +1362,8 @@
+                         !(pkt->flags & AV_PKT_FLAG_KEY)) */
+                     || st->discard >= AVDISCARD_ALL)) {
+ 
+-                    ast->frame_offset += get_duration(ast, size);
++                    if (avio_tell(pb) > ast->counted_pos)
++                        ast->frame_offset += get_duration(ast, size);
+                     avio_skip(pb, size);
+                     goto start_sync;
+                 }
+@@ -1971,6 +1972,7 @@
+         while (!avi->non_interleaved && index > 0 && sti2->index_entries[index-1].pos >= pos_min)
+             index--;
+         ast2->frame_offset = sti2->index_entries[index].timestamp;
++        ast2->counted_pos  = sti2->index_entries[index].pos;
+     }
+ 
+     /* do the seek */
