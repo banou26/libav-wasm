@@ -692,6 +692,14 @@ test.describe('seeking', { tag: '@both' }, () => {
     expect(offsets.length).toBeGreaterThan(1)
     expect(offsets).toEqual(offsets.toSorted((a, b) => a - b))
   })
+
+  // FFmpeg ends the module when it probes such a stream again, or one with HDR values in the container, so a jump must not do that
+  test('a film that says how far to turn it can be sought', async ({ page }) => {
+    await open(page)
+    const { steps: [step] } = await page.evaluate(() => window.harness.seek('phone.mp4', [1]))
+    expect(step.pts).toBe(0)
+    expect(step.bytes).toBeGreaterThan(0)
+  })
 })
 
 /**
