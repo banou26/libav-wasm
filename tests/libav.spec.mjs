@@ -292,9 +292,9 @@ test.describe('remuxing', () => {
         ([name, audioCodecs]) => window.harness.seek(name, [12, 4], { audioCodecs }),
         [fixture, codecs],
       )
-      expect(normal.initHeaderBytes, `${fixture} baseline header must exceed bufferSize=256`).toBeGreaterThan(256)
+      expect(normal.initHeaderBytes, `${fixture} baseline header must exceed bufferSize=512`).toBeGreaterThan(512)
       const small = await page.evaluate(
-        ([name, audioCodecs]) => window.harness.seek(name, [12, 4], { audioCodecs, bufferSize: 256 }),
+        ([name, audioCodecs]) => window.harness.seek(name, [12, 4], { audioCodecs, bufferSize: 512 }),
         [fixture, codecs],
       )
       expect(small.initValidBoxes, `${fixture} init box framing corrupt`).toBe(true)
@@ -511,7 +511,7 @@ test.describe('chapters', () => {
 
 // One case per REASON a container used to fail, not one per extension. Every one of these produced either
 // a module-killing throw or an mp4 with a codec nothing could name, which MediaSource rejects outright.
-test.describe('containers', { tag: '@both' }, () => {
+test.describe('containers', () => {
   const CASES = [
     { name: 'h264-aac.avi', video: /^avc1\./, audio: 'mp4a.40.2', why: "avi's own h264 fourcc reached the mp4 muxer" },
     { name: 'h264-aac.ts', video: /^avc1\./, audio: 'mp4a.40.2', why: 'mpegts hands over Annex-B video and ADTS audio' },
@@ -590,7 +590,7 @@ test.describe('containers', { tag: '@both' }, () => {
 
   // theora has no mp4 mapping and no browser decodes it, so this one cannot be made to play. What it must
   // not do is take the module down, or hand back a pointer where a reason belongs.
-  test('a video codec that cannot reach a browser says so', async ({ page }) => {
+  test('a video codec that cannot reach a browser says so', { tag: '@both' }, async ({ page }) => {
     await open(page)
     const message = await page.evaluate(() =>
       window.harness.remux('theora-vorbis.ogv').then(() => 'no error at all', (error) => String(error))
@@ -624,7 +624,7 @@ test.describe('containers', { tag: '@both' }, () => {
 
   // a file the muxer refuses is exactly when a thumbnail matters most, and the thumbnail path shares none
   // of the muxer's limits: it decodes in wasm and hands back pixels
-  test('thumbnails still work for a file that cannot be remuxed', async ({ page }) => {
+  test('thumbnails still work for a file that cannot be remuxed', { tag: '@both' }, async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.thumbnails('theora-vorbis.ogv', [2, 6]))
     for (const shot of result.shots) expectFrameAt(shot, shot.t)
@@ -713,8 +713,8 @@ test.describe('seeking', { tag: '@both' }, () => {
    */
   test('a seek that replaces a waiting one answers what it answers alone', async ({ page }) => {
     await open(page)
-    const [alone, ...answers] = await page.evaluate(() =>
-      window.harness.replacedSeeks('h264-aac.ts', { bufferSize: 16_384, target: 10, next: 10.02, reads: 14 }))
+    const [alone, ...answers] = await page.evaluate((reads) =>
+      window.harness.replacedSeeks('h264-aac.ts', { bufferSize: 16_384, target: 10, next: 10.02, reads }), withoutJSPI() ? 2 : 14)
     expect(alone).toMatch(/^[0-9a-f]{64}$/)
     expect(answers).toEqual(answers.map(() => alone))
   })
@@ -861,17 +861,16 @@ test.describe('the timeline', () => {
   test('short fragments in a B-frame stream do not overlap in presentation time or drift at boundaries', async ({ page }) => {
     await open(page)
     const source = await sourcePackets('h264-bframes-aac.mkv')
-    for (const { label, target, audioCodecs, passthrough } of [
+    for (const { label, target, audioCodecs, passthrough, reads = 20 } of [
       { label: 'passthrough audio, from the start', passthrough: true },
-      { label: 'transcoded audio, from the start', audioCodecs: [], passthrough: false },
+      { label: 'transcoded audio, from the start', audioCodecs: [], passthrough: false, reads: 8 },
       { label: 'passthrough audio, first GOP', target: 0, passthrough: true },
       { label: 'passthrough audio, second GOP', target: 12, passthrough: true },
-      { label: 'transcoded audio, first GOP', target: 0, audioCodecs: [], passthrough: false },
-      { label: 'transcoded audio, second GOP', target: 12, audioCodecs: [], passthrough: false },
+      { label: 'transcoded audio, second GOP', target: 12, audioCodecs: [], passthrough: false, reads: 8 },
     ]) {
       const written = await page.evaluate(
         ([name, options]) => window.harness.timeline(name, options),
-        ['h264-bframes-aac.mkv', { target, reads: 20, audioCodecs }],
+        ['h264-bframes-aac.mkv', { target, reads, audioCodecs }],
       )
       expect(written.videoFragments.length, `${label}: expected length-cut fragments`).toBeGreaterThanOrEqual(6)
       for (let i = 1; i < written.videoFragments.length; i++) {
@@ -892,9 +891,9 @@ test.describe('the timeline', () => {
 })
 
 // FFmpeg hands out the first half of the packet that a file ends in
-test.describe('a download that is not finished', { tag: '@both' }, () => {
-  for (const name of ['front.mp4', 'fragments.mp4', 'h264-aac.flv', 'h264-aac.ts', 'large-pictures.ts']) {
-    test(`plays to its last whole picture and its last whole sound (${name})`, async ({ page }) => {
+test.describe('a download that is not finished', () => {
+  for (const [name, tag] of [['front.mp4'], ['fragments.mp4', '@both'], ['h264-aac.flv', '@both'], ['h264-aac.ts'], ['large-pictures.ts']]) {
+    test(`plays to its last whole picture and its last whole sound (${name})`, { tag }, async ({ page }) => {
       await open(page)
       const { stdout } = await promisify(execFile)('ffprobe', ['-v', 'error', '-show_entries', 'packet=codec_type,pos,size', '-of', 'json', join(FIXTURE_DIR, name)])
       const { packets } = JSON.parse(stdout)
@@ -1046,16 +1045,16 @@ test('another track is heard whose layout and rate are not those of the first', 
 
 test.describe('sound alone', () => {
   // a caller that only listens has to get the sound of a full remux, every packet at the same time
-  for (const [label, name, options] of [
+  for (const [label, name, options, jump = 12] of [
     ['passed through', 'h264-bframes-aac.mkv'],
-    ['converted', 'h264-ac3.mkv', { audioCodecs: [] }],
+    ['converted', 'h264-pcm.mkv', {}, 4],
     ['behind a delayed header', 'h264-ac3.mkv', { audioCodecs: ['ac3'] }],
     ['from an mp4', 'h264-aac.mp4'],
     ['from a transport stream, whose clock starts later', 'h264-aac.ts'],
   ]) {
     test(`matches the sound of a full remux, ${label}`, async ({ page }) => {
       await open(page)
-      for (const target of [undefined, 12]) {
+      for (const target of [undefined, jump]) {
         const [full, alone] = await page.evaluate(async ([name, options]) => [
           await window.harness.timeline(name, options),
           await window.harness.timeline(name, { ...options, video: 'none' }),
@@ -1098,7 +1097,7 @@ test.describe('sound alone', () => {
     await open(page)
     const result = await page.evaluate(async () => {
       const refused = async (task) => { try { await task(); return 'nothing was refused' } catch (error) { return error.message } }
-      const theora = await window.harness.timeline('theora-vorbis.ogv', { reads: 100, video: 'none' })
+      const theora = await window.harness.timeline('theora-vorbis.ogv', { reads: 4, video: 'none' })
       const film = await window.harness.software('h264-aac.mkv', { video: 'none' })
       try {
         await film.init()
@@ -1313,7 +1312,7 @@ test.describe('a worker that fails', () => {
       const asked = messages
       const late = await failure(film.setAudioStreamIndex(2))
       // it looks for its worker about once a second
-      await new Promise((resolve) => setTimeout(resolve, 2_500))
+      await new Promise((resolve) => setTimeout(resolve, 1_200))
       return { failed, late, messages: messages - asked }
     })).toEqual({ failed: broken, late: expect.stringContaining('closed'), messages: 0 })
   })

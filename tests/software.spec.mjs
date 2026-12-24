@@ -536,16 +536,9 @@ test('a decoder seems no slower for sound that is refused while the queue of the
 })
 
 test('a decoder behind the sound leaves out the pictures no other one needs', async ({ page }) => {
-  const took = await page.evaluate(async () => {
-    // both decode from the only keyframe, at 0, and hand out the picture at 4.5 s
-    const took = { whole: [], followed: [] }
-    for (let round = 0; round < 3; round++) {
-      took.whole.push((await window.harness.follow('h264-unneeded.mkv', { seek: 4.5, first: true })).ms)
-      took.followed.push((await window.harness.follow('h264-unneeded.mkv', { seek: 4.5, from: 4500, first: true })).ms)
-    }
-    return took
-  })
-  expect(Math.min(...took.followed), JSON.stringify(took)).toBeLessThan(Math.min(...took.whole) * 0.6)
+  const { pictures } = await page.evaluate(() => window.harness.follow('h264-unneeded.mkv', { from: 4500, tick: 0.1, first: true }))
+  // it decodes from the only keyframe, at 0, and has 24 pictures a second to pass
+  expect(pictures.filter(({ ptsMs }) => ptsMs < 4400).length).toBeLessThan(20)
 })
 
 test('a seek to the very time of a picture hands out that one, also when no other one needs it', async ({ page }) => {

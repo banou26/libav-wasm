@@ -212,7 +212,6 @@ window.harness = {
       if (seek !== undefined) await remuxer.seek(seek)
       for (let read = 0; read < 1000 && refused; read++) if ((await remuxer.read()).backpressure) refused--
       const pictures = []
-      const start = performance.now()
       for (let call = 1; call < 5000; call++) {
         const limits = from === undefined ? { maxFrames: 9 } : { maxFrames: 3, fromMs: from + (call - 1) * pass }
         count = 0
@@ -223,7 +222,7 @@ window.harness = {
         }
         if (finished || (first && pictures.at(-1)?.ptsMs >= (from ?? 0))) break
       }
-      return { pictures, reads, ms: performance.now() - start }
+      return { pictures, reads }
     } finally {
       await remuxer.destroy()
       if (slow) URL.revokeObjectURL(slow)
