@@ -13,7 +13,7 @@ import { appendFile, mkdir, readFile, writeFile, readdir, stat } from 'node:fs/p
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { crc32 } from 'node:zlib'
+import { crc32, deflateSync } from 'node:zlib'
 
 const run = promisify(execFile)
 
@@ -252,13 +252,14 @@ export const FIXTURES = [
     maps: ['-map', '0:v'],
     args: ['-c:v', encoder, '-pix_fmt', layout, '-g', '5', ...options],
   })),
-  ...[['svq1.mov', 'svq1', 'yuv410p'], ['cinepak.avi', 'cinepak', 'rgb24'], ['msvideo1.avi', 'msvideo1', 'rgb555le']].map(([name, encoder, layout]) => ({
+  ...[['svq1.mov', 'svq1', 'yuv410p', { packHeader: true }], ['cinepak.avi', 'cinepak', 'rgb24'], ['msvideo1.avi', 'msvideo1', 'rgb555le']].map(([name, encoder, layout, more]) => ({
     name,
     why: 'its pictures come in a layout that nothing can draw. The square on them is white and the rest black, which stay exact when they are converted',
     seconds: 1,
     inputs: ['-f', 'lavfi', '-i', "color=s=64x64:r=10,format=gray,geq=lum='255*eq(floor(X/16)+4*floor(Y/16),N)'"],
     maps: ['-map', '0:v'],
     args: ['-c:v', encoder, '-pix_fmt', layout, '-g', '5'],
+    ...more,
   })),
   ...['libvpx', 'flv', 'h263', 'wmv1', 'wmv2', 'msmpeg4v2', 'msmpeg4'].map(encoder => ({
     name: `${encoder}-only.mkv`,
@@ -1290,6 +1291,22 @@ const cutParts = async (path, parts) => {
   }))]))
 }
 
+/** Compresses the header of a QuickTime film, as QuickTime did for the web. ffmpeg writes it behind everything else. */
+const packHeader = async (path) => {
+  const file = await readFile(path)
+  const start = file.lastIndexOf('moov') - 4
+  const box = (kind, body) => {
+    const head = Buffer.alloc(8)
+    head.writeUInt32BE(8 + body.length)
+    head.write(kind, 4)
+    return Buffer.concat([head, body])
+  }
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(file.length - start)
+  const packed = box('cmvd', Buffer.concat([length, deflateSync(file.subarray(start))]))
+  await writeFile(path, Buffer.concat([file.subarray(0, start), box('moov', box('cmov', Buffer.concat([box('dcom', Buffer.from('zlib')), packed])))]))
+}
+
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
   if (fixture.bytes) {
@@ -1357,6 +1374,7 @@ const build = async (fixture) => {
   if (fixture.timePairs) await timePairs(target)
   if (fixture.shiftSound) await shiftSound(target)
   if (fixture.cuts) await cutParts(target, fixture.cuts)
+  if (fixture.packHeader) await packHeader(target)
   if (fixture.prepend) await writeFile(target, Buffer.concat([Buffer.from(fixture.prepend), await readFile(target)]))
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }

@@ -60,8 +60,8 @@ RUN echo "$SIMD" > "${PREFIX}-simd" && \
   --enable-filter=aresample,aformat,anull,atempo,volume \
   --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,av1_frame_merge,vp9_superframe \
   --enable-protocol=file \
-  --extra-cflags="$SIMD -I${PREFIX}/include" \
-  --extra-ldflags="$SIMD -L${PREFIX}/lib" \
+  --extra-cflags="$SIMD -I${PREFIX}/include -sUSE_ZLIB=1" \
+  --extra-ldflags="$SIMD -L${PREFIX}/lib -sUSE_ZLIB=1" \
   --nm="emnm -g" \
   --ar=emar \
   --as=llvm-as \

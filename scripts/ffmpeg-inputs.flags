@@ -11,6 +11,9 @@
 --enable-decoder=svq1,svq3
 --enable-decoder=cinepak,indeo2,indeo3,indeo4,indeo5,msvideo1
 
+# the compressed headers of many QuickTime films, and compressed tracks in Matroska
+--enable-zlib
+
 # film editing
 --enable-decoder=cfhd,dnxhd,prores
 
