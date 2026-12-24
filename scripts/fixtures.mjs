@@ -879,6 +879,14 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-x264-params', 'rc-lookahead=60', '-c:a', 'aac', '-max_interleave_delta', '1'],
   },
   {
+    name: 'empty-track.mkv',
+    why: 'a clip of half a second whose sound track has nothing in it, so there is no index of it either',
+    seconds: 0.5,
+    // FFmpeg waits for sound until its source ends
+    inputs: [...inputs().slice(0, -1), 'sine=duration=1'],
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-filter:a', 'aselect=0', '-c:a', 'aac'],
+  },
+  {
     name: 'early-sound.mp4',
     why: 'the same with 8 s in an mp4, whose tracks FFmpeg reads side by side, however far apart they lie in the file',
     seconds: 20,

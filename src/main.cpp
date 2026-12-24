@@ -2101,11 +2101,13 @@ public:
         && content_seconds(track->start_time, track->time_base) < sound / 1000 - 0.5;
       if (!sound_ahead) break;
 
+      // as far as the sound is ahead, or those 10 s where none comes
+      const double before = min(from, keyframe) - clamp(sound - keyframe, 500.0, 10000.0);
+      // only the index of the sound leads to what lies before the first picture, and an empty track has none
+      if (before <= 0 && !avformat_index_get_entries_count(track)) break;
       if (from == target) place.keyframe = pos;
       place.packets.clear();
-      // as far as the sound is ahead, or those 10 s where none comes
-      from = min(from, keyframe) - clamp(sound - keyframe, 500.0, 10000.0);
-      // only the index of the sound leads to what lies before the first picture
+      from = before;
       if (from <= 0) return av_seek_frame(input_format_context, audio_index, offset_in(track->time_base), AVSEEK_FLAG_BACKWARD);
       const int64_t earlier = offset_in(base) + av_rescale_q(from * 1000, AV_TIME_BASE_Q, base);
       if (const int ret = av_seek_frame(input_format_context, video_stream_index, earlier, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
