@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { FIXTURE_DIR } from '../scripts/fixtures.mjs'
 import { expect, test } from './test.mjs'
 
 test.beforeEach(async ({ page }, info) => {
@@ -138,6 +142,18 @@ for (const [name, codec, depth, chroma, count] of [
     else expect(result.audio).toContain('moof')
   })
 }
+
+test('older films, those of film editing and those without loss come out as ffmpeg decodes them', async ({ page }) => {
+  const asTheyAre = ['ffv1.mkv', 'ffvhuff.avi', 'huffyuv.avi', 'magicyuv.avi', 'utvideo.avi', 'cfhd.mov', 'dnxhd.mov', 'prores.mov']
+  const converted = [['svq1.mov', 'yuv420p'], ['cinepak.avi', 'yuv444p'], ['msvideo1.avi', 'yuv444p']]
+  for (const [name, layout] of [...asTheyAre.map(name => [name]), ...converted]) {
+    const { stdout } = await promisify(execFile)('ffmpeg', ['-v', 'error', '-i', join(FIXTURE_DIR, name), ...layout ? ['-pix_fmt', layout] : [], '-f', 'framehash', '-hash', 'sha256', '-'])
+    const theirs = stdout.split('\n').filter(line => /^\d/.test(line)).map((line, i) => [i * 100, line.split(', ').at(-1)])
+    const { pictures } = await page.evaluate(name => window.harness.follow(name, {}), name)
+    expect(theirs.length, name).toBe(10)
+    expect(pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256]), name).toEqual(theirs)
+  }
+})
 
 test('a thumbnail probe identifies MPEG-4 Part 2 without opening a muxer', async ({ page }) => {
   const result = await page.evaluate(() => window.harness.probe('mpeg4-dual.mkv'))
@@ -563,6 +579,26 @@ test('a seek back hands out no picture that was decoded before it', async ({ pag
     } finally { await r.destroy() }
   })
   expect(times).toEqual([3042, 3083])
+})
+
+test('a jump to a picture that needs others shows the same, whatever was shown before', async ({ page }) => {
+  const [first, again] = await page.evaluate(async () => {
+    const bytes = await (await fetch('/media?name=msvideo1.avi')).arrayBuffer()
+    // cut off before its index, which would say what the keyframes are
+    const film = await window.harness.software('msvideo1.avi', { end: new TextDecoder('latin1').decode(bytes).indexOf('idx1') })
+    const show = async () => {
+      await film.seek(0.7)
+      return (await film.readVideo({ maxFrames: 1 })).frames.map(({ ptsMs, y }) => [Math.round(ptsMs), y.join('')])
+    }
+    try {
+      await film.init()
+      const first = await show()
+      while (!(await film.readVideo()).finished);
+      return [first, await show()]
+    } finally { await film.destroy() }
+  })
+  expect(first[0][0]).toBe(700)
+  expect(again).toEqual(first)
 })
 
 // a Flash film whose sound starts before its picture, and a raw stream, which has no times

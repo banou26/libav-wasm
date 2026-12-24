@@ -2209,7 +2209,7 @@ public:
     }
     if (dropped) {
       while (dropped--) Packet(video_packets.pop());
-      avcodec_flush_buffers(video_decoder_avcc);
+      flush_video_decoder();
       av_frame_unref(video_frame);
       seek_ms = max(seek_ms, packet_ms(queue.front().get()));
       jumped = true;
@@ -2217,6 +2217,27 @@ public:
     // nothing comes after the last picture, which a seek past it would leave out
     if (demux_eof) seek_ms = min(seek_ms, newest_ms);
     return ret == AVERROR_EOF || ret == AVERROR(ENOBUFS) ? 0 : min(ret, 0);
+  }
+
+  /**
+   * Before a jump. These have no flush in FFmpeg: where the next picture says that nothing has changed, they would show what was there
+   * before, and SVQ3 hands that out as a picture of its own.
+   */
+  void flush_video_decoder() {
+    switch (video_decoder_avc->id) {
+      case AV_CODEC_ID_CINEPAK:
+      case AV_CODEC_ID_INDEO2:
+      case AV_CODEC_ID_INDEO3:
+      case AV_CODEC_ID_INDEO4:
+      case AV_CODEC_ID_INDEO5:
+      case AV_CODEC_ID_MSVIDEO1:
+      case AV_CODEC_ID_SVQ3:
+        avcodec_free_context(&video_decoder_avcc);
+        if (!open_video_decoder()) throw runtime_error("Could not open the video decoder again");
+        break;
+      default:
+        avcodec_flush_buffers(video_decoder_avcc);
+    }
   }
 
   void reset_video() {
@@ -2230,7 +2251,7 @@ public:
     next_frame_ms = 0;
     if (video_frame) av_frame_unref(video_frame);
     if (video_decoder_avcc) {
-      avcodec_flush_buffers(video_decoder_avcc);
+      flush_video_decoder();
       // the HEVC decoder keeps the pictures it had ready
       while (video_frame && avcodec_receive_frame(video_decoder_avcc, video_frame) >= 0) av_frame_unref(video_frame);
     }
@@ -2518,7 +2539,7 @@ public:
     }
 
     // a previous call left the decoder drained, and this one starts from its own seek regardless
-    avcodec_flush_buffers(video_decoder_avcc);
+    flush_video_decoder();
 
     if (avcodec_send_packet(video_decoder_avcc, packet) < 0) {
       read_data_function = val::undefined();

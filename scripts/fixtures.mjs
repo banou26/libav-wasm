@@ -239,6 +239,27 @@ export const FIXTURES = [
     inputs: ['-f', 'lavfi', '-i', `testsrc2=s=${size}:r=${fps}`, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000'],
     args: ['-c:v', 'dvvideo', '-pix_fmt', layout, '-c:a', 'pcm_s16le', '-ac', '2'],
   })),
+  // what ffmpeg can write of older films, of film editing and of films without loss
+  ...[
+    ['ffv1.mkv', 'ffv1', 'yuv420p10le'], ['ffvhuff.avi', 'ffvhuff'], ['huffyuv.avi', 'huffyuv', 'yuv422p'],
+    ['magicyuv.avi', 'magicyuv', 'yuv444p'], ['utvideo.avi', 'utvideo'], ['cfhd.mov', 'cfhd', 'yuv422p10le'], ['dnxhd.mov', 'dnxhd', 'yuv422p', '-profile:v', 'dnxhr_sq'],
+    ['prores.mov', 'prores_ks', 'yuv422p10le', '-bsf:v', 'prores_metadata=color_primaries=unknown:color_trc=unknown:colorspace=unknown'],
+  ].map(([name, encoder, layout = 'yuv420p', ...options]) => ({
+    name,
+    why: 'a format that no browser plays, in the layout it is mostly found in',
+    seconds: 1,
+    inputs: ['-f', 'lavfi', '-i', 'testsrc2=s=256x144:r=10'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', encoder, '-pix_fmt', layout, '-g', '5', ...options],
+  })),
+  ...[['svq1.mov', 'svq1', 'yuv410p'], ['cinepak.avi', 'cinepak', 'rgb24'], ['msvideo1.avi', 'msvideo1', 'rgb555le']].map(([name, encoder, layout]) => ({
+    name,
+    why: 'its pictures come in a layout that nothing can draw. The square on them is white and the rest black, which stay exact when they are converted',
+    seconds: 1,
+    inputs: ['-f', 'lavfi', '-i', "color=s=64x64:r=10,format=gray,geq=lum='255*eq(floor(X/16)+4*floor(Y/16),N)'"],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', encoder, '-pix_fmt', layout, '-g', '5'],
+  })),
   ...['libvpx', 'flv', 'h263', 'wmv1', 'wmv2', 'msmpeg4v2', 'msmpeg4'].map(encoder => ({
     name: `${encoder}-only.mkv`,
     why: 'exercise software decoders outside the mp4 passthrough list',

@@ -19,8 +19,10 @@ Playback depends on the **codecs** in the file.
 
 This table describes the default passthrough mode. It rejects video outside the list at init.
 Software mode and thumbnails also decode MPEG-2, MPEG-4 Part 2, VP8, Theora, VC-1, WMV1/2/3,
-DivX 3, DV, FLV and H.263. Neither mode re-encodes video. See [Dockerfile](./Dockerfile) for the video decoder list. Native FFmpeg
-AV1 support here covers remuxing. Software AV1 pixels require a decoder such as libdav1d.
+DivX 3, DV, FLV, H.263, VP6, Sorenson, Cinepak, Indeo and Microsoft Video 1, then ProRes, DNxHD and CineForm
+from film editing, and FFV1, HuffYUV, Ut Video, MagicYUV and Lagarith, which lose nothing. Neither mode re-encodes video.
+See [Dockerfile](./Dockerfile) and [ffmpeg-inputs.flags](./scripts/ffmpeg-inputs.flags) for the video decoder list. Native
+FFmpeg AV1 support here covers remuxing. Software AV1 pixels require a decoder such as libdav1d.
 
 Timestamps are reported relative to the start of the content, so a format whose clock starts elsewhere
 (mpegts) still lines up with a player's timeline. The fragments carry the same times plus 10 s, every track at its
