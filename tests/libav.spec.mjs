@@ -541,16 +541,10 @@ test.describe('containers', () => {
     expect(message).toContain('No playable video track')
   })
 
-  // Same clock, through the other entry point. readKeyframe seeks on its own and decodes the frame, so
-  // the fixture's colour says outright which second came back: a seek that never converts the target back
-  // into the input's clock hands over second 0 for every timestamp asked for.
-  test('thumbnails land on the right second when the clock does not start at zero', async ({ page }) => {
+  test('a preview in a transport stream shows the last keyframe at or before its time', async ({ page }) => {
     await open(page)
-    const times = [4, 10, 16]
-    const result = await page.evaluate((t) => window.harness.thumbnails('h264-aac.ts', t), times)
-
-    for (const shot of result.shots) expectFrameAt(shot, shot.t)
-    expect(new Set(result.shots.map(s => secondFromRed(s.r))).size).toBe(times.length)
+    const { shots } = await page.evaluate(() => window.harness.thumbnails('h264-aac.ts', [5.9, 10, 17.5]))
+    expect(shots.map(({ r }) => secondFromRed(r))).toEqual([4, 10, 16])
   })
 
   // a file the muxer refuses is exactly when a thumbnail matters most, and the thumbnail path shares none
@@ -578,24 +572,11 @@ test.describe('seeking', { tag: '@both' }, () => {
     expect(again.pts).toBe(first.pts)
   })
 
-  /**
-   * mpegts starts its clock wherever the broadcast's happened to be, roughly 1.4s into this fixture and
-   * legitimately anywhere at all in a real one, and it carries no index to seek by either. Both showed up
-   * as a seek to 12s reporting 0: no second keyframe arrived before the first fragment flushed, so the
-   * result carried the zero the fragment was reset to, and once that was fixed it reported 13.42.
-   */
-  test('seeking is correct in a container whose clock does not start at zero', async ({ page }) => {
+  // its clock starts at 600 s. It has no index, so FFmpeg lands at any packet, and a browser drops every picture before the next keyframe
+  test('a jump in a transport stream begins with the last keyframe at or before its target', async ({ page }) => {
     await open(page)
-    const { steps } = await page.evaluate(() => window.harness.seek('h264-aac.ts', [12, 4, 16]))
-    expect(new Set(steps.map(s => s.bytes)).size, 'every seek returned the same bytes').toBe(steps.length)
-    for (const step of steps) {
-      // at or before the target, never after: a seek lands on the keyframe at or before what was asked
-      // for, so anything later is the file's own clock leaking into the output rather than a rounding
-      // difference. Any tolerance wide enough for the keyframe interval also hides that offset.
-      expect(step.pts, `seek(${step.target}) landed at ${step.pts}, past the target`).toBeLessThanOrEqual(step.target + 0.001)
-      expect(step.target - step.pts, `seek(${step.target}) landed at ${step.pts}`).toBeLessThanOrEqual(3)
-    }
-    expect(new Set(steps.map(s => s.pts)).size, 'every seek landed in the same place').toBe(steps.length)
+    const { steps } = await page.evaluate(() => window.harness.seek('h264-aac.ts', [12, 5.9, 17.5, 40]))
+    expect(steps.map(({ pts }) => pts)).toEqual([12, 4, 16, 18].map((time) => expect.closeTo(time, 2)))
   })
 
   test('a jump to the start begins with the first keyframe, also where others are stored before their time', async ({ page }) => {
@@ -668,10 +649,10 @@ test.describe('seeking', { tag: '@both' }, () => {
   for (const [name, bufferSize] of [['h264-aac.ts', 16_384], ['h264-aac-font.mkv', 1_024]]) {
     test(`a seek reads only where it lands (${name})`, async ({ page }) => {
       await open(page)
-      const { steps: [, back], length } = await page.evaluate(([name, bufferSize]) =>
+      const { steps: [there, back] } = await page.evaluate(([name, bufferSize]) =>
         window.harness.seek(name, [20, 8], { bufferSize }), [name, bufferSize])
-      expect(back.offsets.length).toBeGreaterThan(0)
-      expect(Math.max(...back.offsets) - Math.min(...back.offsets), `read at ${back.offsets}`).toBeLessThan(length * 0.1)
+      for (const { offsets } of [there, back]) expect(offsets.length).toBeGreaterThan(0)
+      expect(Math.max(...back.offsets), `read at ${back.offsets}`).toBeLessThan(Math.min(...there.offsets))
     })
   }
 

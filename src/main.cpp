@@ -1941,13 +1941,14 @@ public:
       if (last >= 0) seek_target = max(seek_target, avformat_index_get_entry(video_stream, last)->timestamp);
     }
 
-    if ((timestamp <= 0 ? seek_to_start() : av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD)) < 0) {
-      return false;
-    }
+    place = {};
+    if ((timestamp <= 0 ? seek_to_start() : seek_to_picture(seek_target)) < 0) return false;
+    // which are without sound
+    place.searched = true;
 
     while (true) {
       packet = av_packet_alloc();
-      int ret = av_read_frame(input_format_context, packet);
+      int ret = read_packet(packet);
       if (ret < 0) {
         if (ret == AVERROR_EXIT) return false;
         if (ret == AVERROR_EOF) {
@@ -2040,6 +2041,49 @@ public:
     return content_seconds(time, input_format_context->streams[pkt->stream_index]->time_base) * 1000;
   }
 
+  /**
+   * Goes to the last keyframe at or before the target, and leaves it to read_packet() with what has been read behind it. An index leads
+   * there. A transport stream has none, and a jump in it lands at any packet, so this starts before the target and looks.
+   */
+  int seek_to_picture(int64_t target) {
+    const auto* stream = input_format_context->streams[video_stream_index];
+    const int64_t start = offset_in(stream->time_base), second = max<int64_t>(1, av_rescale_q(1, {1, 1}, stream->time_base));
+    for (int64_t back = stream->pts_wrap_bits == 33 ? second : 0;; back = max(second, back * 2)) {
+      place = {};
+      const int64_t from = max(start, target - back);
+      if (const int ret = av_seek_frame(input_format_context, video_stream_index, from, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
+      for (bool found = false, passed = false;;) {
+        if (found && (passed || !back)) return 0;
+        Packet pkt(av_packet_alloc());
+        if (!pkt) throw bad_alloc();
+        const int ret = av_read_frame(input_format_context, pkt.get());
+        if (ret == AVERROR(EAGAIN)) continue;
+        if (ret == AVERROR_EXIT) return ret;
+        // the end of the film, or of what can be read of it
+        if (ret < 0 && found) return 0;
+        if (ret < 0) break;
+        if (pkt->stream_index == video_stream_index) {
+          const bool key = pkt->flags & AV_PKT_FLAG_KEY;
+          passed = (key ? pkt->pts : pkt->dts) > target;
+          if (passed && !found) break;
+          if (key && !passed) {
+            found = true;
+            // what a jump to this one would not have read
+            if (back) place.packets.erase(remove_if(place.packets.begin(), place.packets.end(), [&, time = packet_ms(pkt.get())](const Packet& before) {
+              return before->stream_index == video_stream_index || packet_ms(before.get()) < time;
+            }), place.packets.end());
+          }
+          if (!found) continue;
+        }
+        place.packets.push_back(std::move(pkt));
+      }
+      if (from == start) {
+        place = {};
+        return seek_to_start();
+      }
+    }
+  }
+
   int read_packet(AVPacket* pkt) {
     if (audio_index >= 0 && video_stream_index >= 0 && !exchange(place.searched, true))
       if (const int ret = find_sound(); ret < 0) return ret;
@@ -2070,16 +2114,21 @@ public:
       double keyframe = INFINITY, picture = -INFINITY, sound = INFINITY;
       int64_t pos = -1;
       int pictures = 0;
+      size_t at = 0;
       bool ended = false;
       // no further than read() goes in any case, but at 5 pictures a second or fewer up to as many as an encoder keeps to itself
       while (picture == -INFINITY || (pos >= 0 && sound == INFINITY &&
              (picture < keyframe + FRAGMENT_SECONDS * 1000 || (pictures < 60 && picture - keyframe >= (pictures - 1) * 200)))) {
-        Packet pkt(av_packet_alloc());
-        if (!pkt) throw bad_alloc();
-        const int ret = av_read_frame(input_format_context, pkt.get());
-        if ((ended = ret == AVERROR_EOF)) break;
-        if (ret < 0) return ret;
-        const double time = packet_ms(pkt.get());
+        if (at == place.packets.size()) {
+          Packet next(av_packet_alloc());
+          if (!next) throw bad_alloc();
+          const int ret = av_read_frame(input_format_context, next.get());
+          if ((ended = ret == AVERROR_EOF)) break;
+          if (ret < 0) return ret;
+          place.packets.push_back(std::move(next));
+        }
+        const auto* pkt = place.packets[at++].get();
+        const double time = packet_ms(pkt);
         if (pkt->stream_index == audio_index) sound = min(sound, time);
         if (pkt->stream_index == video_stream_index) {
           if (picture == -INFINITY && time < INFINITY && pkt->flags & AV_PKT_FLAG_KEY) {
@@ -2089,7 +2138,6 @@ public:
           picture = max(picture, time);
           ++pictures;
         }
-        place.packets.push_back(std::move(pkt));
       }
       // a trimmed film has pictures from before 0, which nobody sees and which have no sound
       if (from == target) place.sound_from = min(max(keyframe, 0.0), target);
@@ -3377,36 +3425,6 @@ public:
     return result;
   }
 
-  // An unindexed transport stream can seek backward to a *packet*, leaving
-  // the decoder without references until the next GOP. Widen the preroll until
-  // we have a keyframe at or before the target, keeping its interleaved audio.
-  int seek_video(int64_t target, AVRational base) {
-    const int64_t start = offset_in(base);
-    int64_t preroll = 0;
-    for (;;) {
-      const int64_t from = max(start, target - preroll);
-      int ret = av_seek_frame(input_format_context, video_stream_index, from, AVSEEK_FLAG_BACKWARD);
-      if (ret < 0) return ret;
-      for (;;) {
-        AVPacket* pkt = nullptr;
-        ret = next_packet(true, pkt);
-        if (ret == AVERROR_EOF) break;
-        if (ret == AVERROR(ENOBUFS)) return 0;
-        if (ret < 0) return ret;
-        Packet probe(pkt);
-        if (pkt->flags & AV_PKT_FLAG_KEY) {
-          if (pkt->pts != AV_NOPTS_VALUE && pkt->pts > target) break;
-          blocked_packet = std::move(probe);
-          return 0;
-        }
-        if (pkt->dts == AV_NOPTS_VALUE || pkt->dts >= target) break;
-      }
-      reset_video();
-      if (from == start) return seek_to_start();
-      preroll = preroll ? preroll * 2 : max<int64_t>(1, av_rescale_q(1, {1, 1}, base));
-    }
-  }
-
   ReadResult seek(emscripten::val read_function, double timestamp) {
     resolved_promise.await();
 
@@ -3472,8 +3490,7 @@ public:
     input_format_context->pb->eof_reached = 0;
     int ret = song() ? seek_sound(timestamp)
       : timestamp <= 0 ? seek_to_start()
-      : software ? seek_video(seek_target, stream->time_base)
-      : av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD);
+      : seek_to_picture(seek_target);
     if (ret < 0) {
       printf("ERROR: av_seek_frame: %s\n", ffmpegErrStr(ret).c_str());
       ReadResult cancelled_result;
