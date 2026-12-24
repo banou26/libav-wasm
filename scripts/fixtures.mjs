@@ -162,7 +162,14 @@ export const FIXTURES = [
     maps: ['-map', '0:v'],
     args: [...encode(25), '-c:v', 'mpeg2video', '-bf', '2', '-pix_fmt', 'yuv422p'],
   },
-  ...['libvpx', 'flv', 'h263', 'wmv1', 'wmv2'].map(encoder => ({
+  ...[['dv-pal.dv', 'yuv420p', '720x576', 25], ['dv-ntsc.avi', 'yuv411p', '720x480', '30000/1001']].map(([name, layout, size, fps]) => ({
+    name,
+    why: `what a camcorder with DV tapes records, with ${layout} pictures`,
+    seconds: 2,
+    inputs: ['-f', 'lavfi', '-i', `testsrc2=s=${size}:r=${fps}`, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000'],
+    args: ['-c:v', 'dvvideo', '-pix_fmt', layout, '-c:a', 'pcm_s16le', '-ac', '2'],
+  })),
+  ...['libvpx', 'flv', 'h263', 'wmv1', 'wmv2', 'msmpeg4v2', 'msmpeg4'].map(encoder => ({
     name: `${encoder}-only.mkv`,
     why: 'exercise software decoders outside the mp4 passthrough list',
     seconds: 1,

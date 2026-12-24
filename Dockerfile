@@ -43,11 +43,11 @@ RUN echo "$SIMD" > "${PREFIX}-simd" && \
   --disable-everything \
   ${SMALL} \
   $(if [ "$FULL_INPUTS" = 1 ]; then grep -v '^#' /tmp/ffmpeg-inputs.flags; fi) \
-  --enable-demuxer=aac,ac3,aiff,amr,ape,asf,asf_o,ass,av1,avi,caf,dts,dtshd,eac3,flac,flv,live_flv,h263,h264,hevc,ivf,m4v \
+  --enable-demuxer=aac,ac3,aiff,amr,ape,asf,asf_o,ass,av1,avi,caf,dts,dtshd,dv,eac3,flac,flv,live_flv,h263,h264,hevc,ivf,m4v \
   --enable-demuxer=matroska,mlp,mov,mp3,mpegps,mpegts,mpegtsraw,mpegvideo,mxf,nut,obu,ogg,rawvideo,rm,srt,truehd,tta,vc1,wav \
   --enable-demuxer=webvtt,wv \
   --enable-muxer=mp4,mov \
-  --enable-decoder=flv,h263,h264,hevc,mjpeg,mpeg1video,mpeg2video,mpeg4,rawvideo,theora,vc1,vp3,vp8,vp9,wmv1,wmv2,wmv3,aac \
+  --enable-decoder=dvvideo,flv,h263,h264,hevc,mjpeg,mpeg1video,mpeg2video,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,rawvideo,theora,vc1,vp3,vp8,vp9,wmv1,wmv2,wmv3,aac \
   --enable-decoder=aac_latm,ac3,alac,amrnb,amrwb,ape,dca,eac3,flac,mlp,mp1,mp2,mp3float,mp3,opus,truehd,tta,vorbis,wavpack \
   --enable-decoder=wmalossless,wmapro,wmav1,wmav2,wmavoice,pcm_alaw,pcm_bluray,pcm_dvd,pcm_f16le,pcm_f24le,pcm_f32be,pcm_f32le \
   --enable-decoder=pcm_f64be,pcm_f64le,pcm_lxf,pcm_mulaw,pcm_s8,pcm_s8_planar,pcm_s16be,pcm_s16be_planar,pcm_s16le \

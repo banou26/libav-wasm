@@ -104,6 +104,10 @@ for (const [name, codec, depth, chroma, count] of [
   ['h263-only.mkv', 'h263', 8, '420', 10],
   ['wmv1-only.mkv', 'wmv1', 8, '420', 10],
   ['wmv2-only.mkv', 'wmv2', 8, '420', 10],
+  ['msmpeg4v2-only.mkv', 'msmpeg4v2', 8, '420', 10],
+  ['msmpeg4-only.mkv', 'msmpeg4v3', 8, '420', 10],
+  ['dv-pal.dv', 'dvvideo', 8, '420', 50],
+  ['dv-ntsc.avi', 'dvvideo', 8, '422', 60],
 ]) {
   test(`${name} decodes through EOF with video driving the demuxer`, async ({ page }) => {
     const result = await page.evaluate(async name => {

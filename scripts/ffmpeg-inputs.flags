@@ -4,7 +4,7 @@
 # metasound, twinvq, on2avc and ralf.
 
 # recordings
---enable-demuxer=dhav,dv,gxf,ifv,iv8,kux,luodat,lvf,lxf,mjpeg,mtv,nc,nsv,nuv,pmp,pva,sdr2,swf,ty,vivo,wtv
+--enable-demuxer=dhav,gxf,ifv,iv8,kux,luodat,lvf,lxf,mjpeg,mtv,nc,nsv,nuv,pmp,pva,sdr2,swf,ty,vivo,wtv
 
 # subtitles
 --enable-demuxer=aqtitle,dvbsub,dvbtxt,jacosub,lrc,mcc,microdvd,mpl2,mpsub,pjs,rcwt,realtext,sami,scc,stl,subviewer

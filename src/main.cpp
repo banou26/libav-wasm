@@ -18,6 +18,7 @@ extern "C" {
   #include <libavcodec/bsf.h>
   #include <libavformat/avformat.h>
   #include <libswscale/swscale.h>
+  #include <libavutil/opt.h>
   #include <libavutil/pixdesc.h>
   #include <libavutil/audio_fifo.h>
   #include <libswresample/swresample.h>
@@ -334,6 +335,7 @@ public:
   const AVCodec *video_decoder_avc = nullptr;
   AVCodecContext *video_decoder_avcc = nullptr;
   SwsContext *thumbnail_sws = nullptr;
+  SwsContext *layout_context = nullptr;
   std::vector<uint8_t> thumbnail_vector;
 
   // only ever aac_adtstoasc, and only for an input that hands over ADTS; null the rest of the time
@@ -1984,6 +1986,40 @@ public:
     }
   }
 
+  static bool is_drawable(const AVPixFmtDescriptor* desc) {
+    return desc && desc->nb_components == 3 && (desc->comp[0].depth == 8 || desc->comp[0].depth == 10) &&
+      !(desc->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_BE)) &&
+      desc->comp[0].plane == 0 && desc->comp[1].plane == 1 && desc->comp[2].plane == 2 &&
+      desc->log2_chroma_w <= 1 && desc->log2_chroma_h <= desc->log2_chroma_w;
+  }
+
+  /** Old formats have layouts that the caller gets no picture in, such as the 4:1:1 of a camcorder's tape. It gets the closest one. */
+  void make_drawable(AVFrame* frame) {
+    const auto format = static_cast<AVPixelFormat>(frame->format);
+    if (is_drawable(av_pix_fmt_desc_get(format))) return;
+    static constexpr AVPixelFormat LAYOUTS[] = {
+      AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV422P, AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV420P10, AV_PIX_FMT_YUV422P10, AV_PIX_FMT_YUV444P10, AV_PIX_FMT_NONE,
+    };
+    AVFrame* drawable = av_frame_alloc();
+    drawable->format = avcodec_find_best_pix_fmt_of_list(LAYOUTS, format, 0, nullptr);
+    drawable->width = frame->width;
+    drawable->height = frame->height;
+    if (!layout_context && (layout_context = sws_alloc_context())) {
+      // the colours lie at the first of the pixels that share them, and the call below takes that over
+      for (const char* side : { "src_h_chr_pos", "dst_h_chr_pos" }) av_opt_set_int(layout_context, side, 0, 0);
+    }
+    layout_context = sws_getCachedContext(layout_context, frame->width, frame->height, format, frame->width, frame->height,
+      static_cast<AVPixelFormat>(drawable->format), SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!layout_context || av_frame_copy_props(drawable, frame) < 0 || av_frame_get_buffer(drawable, 0) < 0 ||
+        sws_scale(layout_context, frame->data, frame->linesize, 0, frame->height, drawable->data, drawable->linesize) < 0) {
+      av_frame_free(&drawable);
+      throw runtime_error("Could not convert a picture");
+    }
+    av_frame_unref(frame);
+    av_frame_move_ref(frame, drawable);
+    av_frame_free(&drawable);
+  }
+
   // Probe metadata can be incomplete. Decoded frames are authoritative, including
   // mid-stream changes of size, bit depth, chroma layout or colour signalling.
   val video_format(const AVFrame* frame = nullptr) {
@@ -1993,11 +2029,7 @@ public:
     int depth = desc ? desc->comp[0].depth : par->bits_per_raw_sample;
     int x = desc ? desc->log2_chroma_w : 1;
     int y = desc ? desc->log2_chroma_h : 1;
-    if (frame && (!desc || desc->nb_components != 3 || (depth != 8 && depth != 10) ||
-        desc->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_BE) ||
-        desc->comp[0].plane != 0 || desc->comp[1].plane != 1 || desc->comp[2].plane != 2 ||
-        x > 1 || y > x))
-      throw runtime_error("Expected planar 8-bit or 10-bit YUV 420, 422 or 444");
+    if (frame && !is_drawable(desc)) throw runtime_error("Expected planar 8-bit or 10-bit YUV 420, 422 or 444");
 
     auto range = frame ? frame->color_range : par->color_range;
     auto name = [](const char* value) { return string(value ? value : "unknown"); };
@@ -2097,6 +2129,7 @@ public:
           continue;
         }
         refusals = INT_MIN;
+        make_drawable(video_frame);
       }
       const auto* f = video_frame;
       double pts_ms = f->best_effort_timestamp == AV_NOPTS_VALUE
@@ -3201,6 +3234,8 @@ public:
       sws_freeContext(thumbnail_sws);
       thumbnail_sws = nullptr;
     }
+    sws_freeContext(layout_context);
+    layout_context = nullptr;
   }
 
 private:
