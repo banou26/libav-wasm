@@ -15,9 +15,6 @@ const lock = read('package-lock.json')
 const installed = (pattern) => Object.entries(lock.packages).filter(([path]) => pattern.test(path))
 
 test.describe('the vite-plus toolchain is pinned as one release', () => {
-  // no page is opened, so the second project would only repeat the same file reads
-  test.beforeEach(() => test.skip(test.info().project.name === 'no-jspi', 'one project is enough'))
-
   const vitePlus = lock.packages['node_modules/vite-plus']
   // the core counts by the vite it bundles, so only vite-plus itself says which one is its own
   const core = vitePlus.dependencies?.vite

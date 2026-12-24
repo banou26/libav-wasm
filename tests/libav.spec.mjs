@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { ATTACHMENT, FIXTURE_DIR, LARGE, localFixtures, secondFromRed } from '../scripts/fixtures.mjs'
 import { expect, test } from './test.mjs'
 
-/** the `no-jspi` project runs this whole file a second time against the Asyncify build; see the config */
+/** the `no-jspi` project runs the tests tagged `@both` a second time, against the Asyncify build; see the config */
 const withoutJSPI = () => test.info().project.name === 'no-jspi'
 
 const open = async (page) => {
@@ -144,7 +144,7 @@ test.describe('remuxing', () => {
   })
 
   // ac3 made avformat_write_header fail, and with no exception support that killed the whole module
-  test('ac3 audio transcodes instead of aborting the module', async ({ page }) => {
+  test('ac3 audio transcodes instead of aborting the module', { tag: '@both' }, async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.remux('h264-ac3.mkv'))
     expect(result.audioMimeType).toBe('mp4a.40.2')
@@ -446,7 +446,7 @@ test.describe('remuxing', () => {
 
 // Both have their index at the end, and FFmpeg goes back to the start once it has read that.
 for (const name of ['h264-aac.mkv', 'h264-aac.mp4']) {
-  test(`the start of a file is fetched once (${name})`, async ({ page }) => {
+  test(`the start of a file is fetched once (${name})`, { tag: '@both' }, async ({ page }) => {
     await open(page)
     const offsets = await page.evaluate((name) => window.harness.openReads(name, 65_536), name)
     expect(offsets.filter((offset) => offset < 65_536), `read at ${offsets}`).toEqual([0])
@@ -474,7 +474,7 @@ test('an attachment comes back byte for byte', async ({ page }) => {
  * session cancels its reads with is one osra keeps, so it must not be made on the player's stack.
  */
 for (const how of ['close', 'seek']) {
-  test(`a player is freed after a ${how} cancelled its read`, async ({ page }) => {
+  test(`a player is freed after a ${how} cancelled its read`, { tag: '@both' }, async ({ page }) => {
     await open(page)
     expect(await page.evaluate((how) => window.harness.closeDuringRead('h264-aac.mkv', how), how)).toBe('Cancelled')
     await expect.poll(async () => {
@@ -511,7 +511,7 @@ test.describe('chapters', () => {
 
 // One case per REASON a container used to fail, not one per extension. Every one of these produced either
 // a module-killing throw or an mp4 with a codec nothing could name, which MediaSource rejects outright.
-test.describe('containers', () => {
+test.describe('containers', { tag: '@both' }, () => {
   const CASES = [
     { name: 'h264-aac.avi', video: /^avc1\./, audio: 'mp4a.40.2', why: "avi's own h264 fourcc reached the mp4 muxer" },
     { name: 'h264-aac.ts', video: /^avc1\./, audio: 'mp4a.40.2', why: 'mpegts hands over Annex-B video and ADTS audio' },
@@ -632,7 +632,7 @@ test.describe('containers', () => {
 })
 
 
-test.describe('seeking', () => {
+test.describe('seeking', { tag: '@both' }, () => {
   test('seeks land on the requested position, forwards and backwards', async ({ page }) => {
     await open(page)
     const { steps } = await page.evaluate(() => window.harness.seek('h264-aac.mkv', [30, 10, 45, 30]))
@@ -892,7 +892,7 @@ test.describe('the timeline', () => {
 })
 
 // FFmpeg hands out the first half of the packet that a file ends in
-test.describe('a download that is not finished', () => {
+test.describe('a download that is not finished', { tag: '@both' }, () => {
   for (const name of ['front.mp4', 'fragments.mp4', 'h264-aac.flv', 'h264-aac.ts', 'large-pictures.ts']) {
     test(`plays to its last whole picture and its last whole sound (${name})`, async ({ page }) => {
       await open(page)
@@ -1119,7 +1119,7 @@ test.describe('sound alone', () => {
 })
 
 test.describe('thumbnails', () => {
-  test('each keyframe decodes to the frame that belongs at that timestamp', async ({ page }) => {
+  test('each keyframe decodes to the frame that belongs at that timestamp', { tag: '@both' }, async ({ page }) => {
     await open(page)
     const times = [8, 20, 40]
     const result = await page.evaluate((t) => window.harness.thumbnails('h264-aac.mkv', t), times)
@@ -1228,46 +1228,11 @@ test.describe('thumbnails', () => {
   })
 })
 
-// Two builds of the same source ship side by side: JSPI where the engine can switch stacks, Asyncify
-// everywhere else. Chrome runs the suite, so every other test above exercises the JSPI build only, and
-// without this one the Asyncify build could rot unnoticed until a Safari user hit it.
-test.describe('without JSPI', () => {
-  const workerUrl = '/no-jspi-worker.js'
-
-  // in the no-jspi project the default worker is ALREADY the shim, so these would compare the fallback
-  // against itself and pass without proving anything
-  test.skip(() => withoutJSPI(), 'the no-jspi project runs the whole file on the fallback already')
-
-  test('the Asyncify build produces the same bytes as the JSPI build', async ({ page }) => {
-    await open(page)
-    const jspi = await page.evaluate(() => window.harness.remux('h264-aac.mkv'))
-    const asyncify = await page.evaluate((url) => window.harness.remux('h264-aac.mkv', { workerUrl: url }), workerUrl)
-
-    expect(asyncify.videoMimeType).toBe(jspi.videoMimeType)
-    expect(asyncify.audioMimeType).toBe(jspi.audioMimeType)
-    expect(asyncify.initBytes).toBe(jspi.initBytes)
-    expect(asyncify.segments.map((s) => s.bytes)).toEqual(jspi.segments.map((s) => s.bytes))
-  })
-
-  // the fallback has its own exception path: -fexceptions throws a pointer where -fwasm-exceptions throws
-  // a WebAssembly.Exception, and reading the message back is a different call in each
-  test('a failure still reports its reason on the fallback', async ({ page }) => {
-    await open(page)
-    const message = await page.evaluate((url) =>
-      window.harness.remux('theora-vorbis.ogv', { workerUrl: url }).then(() => 'no error at all', (error) => String(error)),
-    workerUrl)
-    expect(message).toContain('No playable video track')
-  })
-
-  // seeking is the deepest suspend path: it tears the input and output contexts down and rebuilds them,
-  // so it unwinds repeatedly through the whole of avformat
-  test('seeking works on the fallback too', async ({ page }) => {
-    await open(page)
-    const jspi = await page.evaluate(() => window.harness.seek('h264-aac.mkv', [10, 4]))
-    const asyncify = await page.evaluate((url) => window.harness.seek('h264-aac.mkv', [10, 4], { workerUrl: url }), workerUrl)
-    expect(asyncify.steps.map((s) => s.pts)).toEqual(jspi.steps.map((s) => s.pts))
-    expect(asyncify.steps.every((s) => s.bytes > 0)).toBe(true)
-  })
+test('the Asyncify build produces the same bytes as the JSPI build', async ({ page }) => {
+  await open(page)
+  const [jspi, asyncify] = await page.evaluate(() => Promise.all([undefined, '/no-jspi-worker.js'].map((workerUrl) =>
+    window.harness.remux('h264-aac.mkv', { workerUrl }))))
+  expect(asyncify).toEqual(jspi)
 })
 
 test.describe('without WebCodecs', () => {
@@ -1385,7 +1350,7 @@ test.describe('byte offsets', () => {
 const TENANT_CSP = "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; base-uri 'self'"
 
 test.describe('under a content security policy', () => {
-  test('the worker remuxes and thumbnails without unsafe-eval', async ({ page }) => {
+  test('the worker remuxes and thumbnails without unsafe-eval', { tag: '@both' }, async ({ page }) => {
     await page.route('**/*', async (route) => {
       const response = await route.fetch()
       await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': TENANT_CSP } })

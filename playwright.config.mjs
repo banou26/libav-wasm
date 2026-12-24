@@ -51,13 +51,11 @@ export default defineConfig({
     timeout: 30_000,
   },
   /**
-   * The same file twice, once per wasm build.
-   *
-   * `make` emits an Asyncify build and a JSPI one, and the worker picks between them on
-   * WebAssembly.Suspending. Chrome has JSPI, so a single project would exercise that build and leave the
-   * Asyncify one, which is what every Safari and iOS user gets, almost entirely untested. The `no-jspi`
-   * project loads the harness with `?nojspi=1`, which defaults every remuxer to the shim worker that
-   * blanks the constructor before the worker module evaluates.
+   * `make` emits an Asyncify build and a JSPI one, and the worker picks between them on WebAssembly.Suspending.
+   * Chrome has JSPI, and every Safari and iOS user gets the other one. Both are the same source and differ in how
+   * they wait for a read and how they throw, so the tests about that, tagged `@both`, run a second time: `no-jspi`
+   * loads the harness with `?nojspi=1`, which defaults every remuxer to the shim worker that blanks the constructor
+   * before the worker module evaluates.
    */
   projects: [
     {
@@ -67,6 +65,7 @@ export default defineConfig({
     {
       name: 'no-jspi',
       use: chrome,
+      grep: /@both/,
     },
   ],
 })

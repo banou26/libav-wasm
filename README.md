@@ -187,8 +187,7 @@ Both builds require WebAssembly SIMD and run on a single worker thread without s
 JSPI lets the engine switch stacks. Asyncify instruments the read path for engines without JSPI.
 
 The Chrome-only suite would exercise JSPI and nothing else, so `tests/no-jspi-worker.js` blanks the
-constructor before the worker evaluates and the `without JSPI` tests run the fallback for real. They assert
-byte-identical output, not merely "it ran".
+constructor before the worker evaluates, and the tests tagged `@both` run a second time on the fallback.
 
 ## Tests
 

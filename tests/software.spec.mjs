@@ -5,7 +5,7 @@ test.beforeEach(async ({ page }, info) => {
   await page.waitForFunction(() => window.harnessReady)
 })
 
-test('Hi10P drains reordered frames and appends the audio track alone to MSE', async ({ page }) => {
+test('Hi10P drains reordered frames and appends the audio track alone to MSE', { tag: '@both' }, async ({ page }) => {
   const result = await page.evaluate(async () => {
     const r = await window.harness.software('hi10-aac.mkv')
     const source = new MediaSource()
@@ -274,7 +274,7 @@ test('backpressure retains the packet at the video queue boundary', async ({ pag
   expect(result).toEqual({ blocked: true, count: 75, finished: true, audioDone: true })
 })
 
-test('seek and destroy cancel stalled input without reentering a suspended demuxer', async ({ page }) => {
+test('seek and destroy cancel stalled input without reentering a suspended demuxer', { tag: '@both' }, async ({ page }) => {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', msg => { if (/demux\.c|Assertion|Aborted/.test(msg.text())) errors.push(msg.text()) })
@@ -606,7 +606,7 @@ test('the last picture comes even when the sound goes on after it, also after a 
   expect(plain).toEqual([])
 })
 
-test('a damaged film ends with its error for a decoder that follows the sound too', async ({ page }) => {
+test('a damaged film ends with its error for a decoder that follows the sound too', { tag: '@both' }, async ({ page }) => {
   const [plain, following] = await page.evaluate(async () => {
     const film = new Uint8Array(await (await fetch('/media?name=h264-aac.mp4')).arrayBuffer())
     // half a gigabyte for the 21st picture, in the table of their sizes
@@ -649,7 +649,7 @@ test('zeros in a transport stream cost no picture but those they fall into', asy
   expect(runs).toEqual([10, 200].map(count => Array.from({ length: count }, (_, i) => i * 100)))
 })
 
-test('a film that cannot be decoded ends with its error', async ({ page }) => {
+test('a film that cannot be decoded ends with its error', { tag: '@both' }, async ({ page }) => {
   const errors = await page.evaluate(() => Promise.all([['damaged.avi', { seek: 5 }], ['noise.avi', {}], ['noise.mkv', {}], ['av1-opus.webm', {}]].map(([name, options]) =>
     window.harness.follow(name, options).then(() => 'played', error => error.message))))
   // 350 damaged pictures before the first good one, no other than damaged ones, refused or not, and a codec that this build has no decoder for

@@ -12,10 +12,7 @@ const sourceFor = async (name, end = Infinity) => {
   return { length: Math.min(length, end), read }
 }
 
-// `?nojspi=1` swaps the DEFAULT worker for the shim that blanks WebAssembly.Suspending, which is how the
-// whole suite gets run a second time against the Asyncify build. Chrome has JSPI, so without this every
-// test but the three explicit ones would only ever exercise the JSPI build, and the fallback Safari
-// actually receives would be the least tested code in the repo.
+// `?nojspi=1` swaps the DEFAULT worker for the shim that blanks WebAssembly.Suspending; see playwright.config.mjs
 const DEFAULT_WORKER =
   new URLSearchParams(location.search).get('nojspi') ? '/no-jspi-worker.js' : '/build/worker.js'
 
