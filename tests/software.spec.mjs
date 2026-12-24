@@ -626,25 +626,40 @@ test('the pictures behind some that an AVI left out keep their times after a jum
 })
 
 // the pictures of one are whole, and those of the other in slices
-for (const name of ['real.rm', 'rv20.rm']) {
+for (const [name, bytes] of [['real.rm', 2], ['rv20.rm', 10]]) {
   test(`a film of RealPlayer that was cut off within its last picture plays up to there (${name})`, async ({ page }) => {
-    const [whole, cut] = await page.evaluate(async name => {
+    const [whole, cut] = await page.evaluate(async ([name, bytes]) => {
       const { length } = await (await fetch(`/size?name=${name}`)).json()
-      return Promise.all([length, length - 10].map(async end => (await window.harness.follow(name, { end })).pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256])))
-    }, name)
+      return Promise.all([length, length - bytes].map(async end => (await window.harness.follow(name, { end })).pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256])))
+    }, [name, bytes])
     expect(cut.length).toBeGreaterThan(8)
     expect(cut).toEqual(whole.slice(0, -1))
   })
 }
 
-test('a jump in a film of RealPlayer leads to its first picture and to its last', async ({ page }) => {
+test('a jump in a film of RealPlayer leads to its first picture, to its last and to any between them', async ({ page }) => {
   const [first, last] = await page.evaluate(() => Promise.all([0, 59.75].map(async seek => (await window.harness.follow('real.rm', { seek })).pictures.map(({ ptsMs }) => ptsMs))))
   expect(first).toEqual(Array.from({ length: 600 }, (_, i) => i * 100))
   expect(last).toEqual([59_800, 59_900])
+
+  // it depends on what lies there, so many
+  const places = Array.from({ length: 85 }, (_, i) => 500 + i * 700)
+  expect(await page.evaluate(async places => {
+    const film = await window.harness.software('real.rm')
+    const found = []
+    try {
+      await film.init()
+      for (const place of places) {
+        await film.seek(place / 1000 - 0.05)
+        found.push(Math.round((await film.readVideo({ maxFrames: 1 })).frames[0].ptsMs))
+      }
+    } finally { await film.destroy() }
+    return found
+  }, places)).toEqual(places)
 })
 
 test('the sound of a film of RealPlayer keeps to its pictures, also after a jump', async ({ page }) => {
-  const places = [22.2, 44.6, 0]
+  const places = [22.2, 38.2, 0]
   const { whole, jumps } = await page.evaluate(places => window.harness.song('real.rm', places, { video: 'software' }), places)
   // it beeps every 0.9 s, which the film calls 0.5 % less, and a beep is loud after 26 ms
   const times = ({ beeps }) => beeps.map(([second, ms]) => second * 1000 + ms - 26)

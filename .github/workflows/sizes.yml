@@ -1,0 +1,51 @@
+name: What more formats weigh
+
+on:
+  push:
+    branches: [proof/film-formats]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: film-formats
+  cancel-in-progress: true
+
+jobs:
+  size:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: now, tests: '' }
+          - { name: no-real-search, tests: 'RealPlayer' }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mkvtoolnix
+      - run: npx playwright install --with-deps chromium
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Leave one change out
+        run: |
+          if [ -f .github/without/${{ matrix.name }}/removed ]; then rm "$(cat .github/without/${{ matrix.name }}/removed)"
+          elif [ -d .github/without/${{ matrix.name }} ]; then cp -R .github/without/${{ matrix.name }}/. .; fi
+          git status --short
+      - run: npm run build 2>&1 | tail -5
+      - run: |
+          for file in build/libav.wasm build/libav-jspi.wasm; do
+            echo "SIZE ${{ matrix.name }} $(basename $file) raw $(wc -c < $file) gzip $(gzip -9c $file | wc -c) brotli $(brotli -q 11 -c $file | wc -c)"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.name }}
+          path: build
+          retention-days: 7
+      - run: npx playwright test --reporter=list ${{ matrix.tests && format('-g "{0}"', matrix.tests) || '' }}

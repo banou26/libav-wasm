@@ -1335,9 +1335,10 @@ const packHeader = async (path) => {
 
 /**
  * Gives a RealMedia film the sound of RealPlayer, which ffmpeg cannot write: a beep every 0.9 s, in SIPR, whose frames have 19 bytes and last 18 ms. 12 packets
- * hold 72 of them in turns, so the first frame is only whole with all of the packets, and those lie beside as many seconds of pictures. Their times say
- * 0.5 % less than the sound lasts. The index knows only where the first of them lies, behind the first picture. In front are two tracks for another speed of
- * the connection, without a packet. And each picture is in one piece, not in slices as ffmpeg writes them.
+ * hold 72 of them in turns, so the first frame is only whole with all of the packets. Those lie beside as many seconds of pictures in the first half of the
+ * film, and all in one place in the second. Their times say 0.5 % less than the sound lasts. The index knows only where the first of them lies, behind the
+ * first picture. In front are two tracks for another speed of the connection, without a packet. And each picture is in one piece, not in slices as ffmpeg
+ * writes them.
  */
 const spreadSound = async (path, seconds) => {
   const file = await readFile(path)
@@ -1366,7 +1367,7 @@ const spreadSound = async (path, seconds) => {
   const silence = Buffer.alloc(19), beep = Buffer.from('5cde0d8c3a08d5c11a676d097934c1fbedc169', 'hex')
   const sound = Array.from({ length: Math.floor(seconds / 1.296) * 12 }, (_, i) => {
     const first = Math.floor(i / 12) * 72 + i % 12
-    return packet(3, i * 108 / 1.005, i % 12 === 0, Buffer.concat([0, 1, 2, 3, 4, 5].map((part) => (first + part * 12) % 50 < 8 ? beep : silence)))
+    return packet(3, (i < seconds * 4.6 ? i : i - i % 12) * 108 / 1.005, i % 12 === 0, Buffer.concat([0, 1, 2, 3, 4, 5].map((part) => (first + part * 12) % 50 < 8 ? beep : silence)))
   })
   const front = [...chunks.filter((chunk) => chunk !== data && !tracks.includes(chunk)), ...others, ...tracks]
   const start = Buffer.concat(front).length
