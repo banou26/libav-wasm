@@ -167,6 +167,26 @@ const shortenSong = (seconds) => {
   return Buffer.concat([Buffer.from('ajkg\x02', 'latin1'), Buffer.from(packed)])
 }
 
+/** Silence in Musepack 8, which ffmpeg cannot write either, with an index that has an entry for every 128 packets, or 3.3 s. */
+const silentMusepack = (seconds) => {
+  const packets = Math.ceil(seconds * 44100 / 1152), size = 4
+  // 7 bits in each byte, and whether another one follows
+  const number = (value) => [...value > 127 ? number(value >> 7).map((byte) => byte | 128) : [], value & 127]
+  const chunk = (tag, bytes) => [...Buffer.from(tag), 3 + bytes.length, ...bytes]
+  const header = chunk('SH', [0, 0, 0, 1, 8, ...number(packets * 1152), 0, 0x00, 0x10])
+  const index = (first) => {
+    const entries = Math.ceil(packets / 128)
+    const bits = [entries, 7, first, first + 128 * size].map((value, i) => i === 1
+      ? value.toString(2).padStart(4, '0') : number(value).map((byte) => byte.toString(2).padStart(8, '0')).join('')).join('')
+      // each further entry is as far from the last one as that is from the one before
+      + '1000000000000'.repeat(entries - 2)
+    return chunk('ST', bits.match(/.{1,8}/g).map((part) => parseInt(part.padEnd(8, '0'), 2)))
+  }
+  // where the index is, counted from here, comes before it
+  const start = [...Buffer.from('MPCK'), ...header, ...chunk('SO', [4])]
+  return Buffer.from([...start, ...index(start.length + index(128).length), ...Array(packets).fill(chunk('AP', [0])).flat(), ...chunk('SE', [])])
+}
+
 /**
  * Each entry names the bug it exists to catch. `strict` is for encoders ffmpeg marks experimental. `then` are the options of
  * further parts of a transport stream, each as long as the first and joined to it. `bytes` makes a file without ffmpeg.
@@ -976,6 +996,12 @@ export const FIXTURES = [
     why: 'packets without a time, which only the place of a jump can give them',
     seconds: 8,
     bytes: silentSiren,
+  },
+  {
+    name: 'silence.mpc',
+    why: 'FFmpeg takes the second entry in the index of a Musepack 8 file for the second packet',
+    seconds: 8,
+    bytes: silentMusepack,
   },
 ]
 

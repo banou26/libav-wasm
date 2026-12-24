@@ -1,0 +1,15 @@
+The index of a Musepack 8 file has an entry for every 2^seekd packets. FFmpeg gives the second one the time of packet 1, so
+what is heard after a jump to between that entry and the third has a time that is too early, by 1.7 s in the files of mpcenc.
+Still the case in FFmpeg 9.1.
+
+--- a/libavformat/mpc8.c
++++ b/libavformat/mpc8.c
+@@ -190,7 +190,7 @@
+ 
+         pos += c->header_pos;
+         ppos[1 - i] = pos;
+-        av_add_index_entry(s->streams[0], pos, i, 0, 0, AVINDEX_KEYFRAME);
++        av_add_index_entry(s->streams[0], pos, (int64_t)i << seekd, 0, 0, AVINDEX_KEYFRAME);
+     }
+     for(; i < size; i++){
+         if (get_bits_left(&gb) < 13) {

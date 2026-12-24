@@ -1044,8 +1044,8 @@ test.describe('a song', () => {
     expect(jumps.map(({ beeps }) => beeps[0]?.[0])).toEqual([3, 6, 9])
   })
 
-  // without a time in any packet
-  for (const name of ['silence.wav']) {
+  // from an index that FFmpeg misreads, and without a time in any packet
+  for (const name of ['silence.mpc', 'silence.wav']) {
     test(`ends at its time after a jump (${name})`, async ({ page }) => {
       await open(page)
       for (const target of [undefined, 5.5]) {
