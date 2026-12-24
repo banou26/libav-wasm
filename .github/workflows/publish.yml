@@ -7,21 +7,17 @@
 # reads like a revoked credential.
 #
 # One workflow rather than the test-then-publish pair the other repos use, because here the build is
-# the expensive part: `npm run build` compiles ffmpeg and the module through emscripten in docker and
-# takes about ten minutes. Split across two workflows that would be paid twice, and the second build
-# could differ from the one the tests passed against. Instead the wasm is built once, tested, and
-# THAT artifact is what gets published.
-#
-# What this replaces: a job that pushed a prerelease to GitHub Packages on every push. It had never
-# succeeded (the build ahead of it failed on every run since the Vite+ migration, because it pinned
-# Node 19, which cannot load vite-plus's extensionless `bin/vp`), it had no consumer, and it could not
-# have worked regardless: npm.pkg.github.com requires the package name to be scoped to the repository
-# owner, and this package is the unscoped `libav-wasm`.
+# the expensive part: `npm run build` compiles ffmpeg and the module through emscripten in docker.
+# Split across two workflows that would be paid twice, and the second build could differ from the one
+# the tests passed against. Instead the wasm is built once, tested, and THAT artifact is what gets
+# published.
 name: Publish libav-wasm
 
 on:
   push:
     branches: [main]
+    # a release changes this file. Everything else that lands here has passed as a pull request
+    paths: [package.json]
   pull_request:
     branches: [main]
   # for re-running a publish that failed after the version already landed, which a push cannot repeat
@@ -32,14 +28,14 @@ permissions:
 
 concurrency:
   group: publish-${{ github.ref }}
-  cancel-in-progress: false
+  # nobody waits for the commit before the last one of a pull request, but a release always finishes
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
-    # not latest: ubuntu-latest is moving to 26.04, where Playwright 1.58 installed no browsers (2026-11-17)
+    # not latest: another ffmpeg makes other films
     runs-on: ubuntu-24.04
-    # the docker build alone is ~10 minutes on a cold runner, and it compiles ffmpeg from source
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,11 +56,12 @@ jobs:
       # synthesizes every file with ffmpeg rather than carrying megabytes in git history, and mkvmerge
       # writes the ones with two chapter editions.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mkvtoolnix
-
-      # playwright.config.mjs resolves a real Chrome from PATH and falls back to playwright's own
-      # download. Proprietary codec support is a property of the binary, so this fallback has to exist
-      # or the hevc paths silently go untested.
-      - run: npx playwright install --with-deps chromium
+      # each film knows what it was made from, so only the new ones are made
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fixtures
+          key: fixtures-${{ hashFiles('scripts/fixtures.mjs') }}
+          restore-keys: fixtures-
 
       # ubuntu images restrict the unprivileged user namespace Chrome's sandbox opens, so lift the
       # restriction rather than dropping the sandbox.
@@ -74,8 +71,22 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
-      # emscripten, ffmpeg, both wasm variants, the worker bundle and the types
-      - run: npm run build
+      # emscripten and ffmpeg take two of the three minutes of a build, and change with these files only
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/toolchain.tar.zst
+          key: toolchain-${{ hashFiles('Dockerfile', 'patches/**', 'scripts/ffmpeg-inputs.flags') }}
+      - name: Load the toolchain, or build it
+        run: |
+          if [ -f ~/toolchain.tar.zst ]; then
+            zstd -dc ~/toolchain.tar.zst | docker load
+          else
+            docker compose build
+            docker save "$(docker compose config --images)" | zstd -T0 -o ~/toolchain.tar.zst
+          fi
+
+      # what `npm run build` does, without building the toolchain again
+      - run: docker compose run --rm libav-wasm make -j2 && npm run bundle
 
       # Both wasm builds, because the worker picks between them on WebAssembly.Suspending and the
       # Asyncify one is what every Safari user gets.
