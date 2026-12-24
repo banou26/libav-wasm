@@ -1,0 +1,140 @@
+RealMedia, the films of RealPlayer, had these faults, all of them still in FFmpeg 9.1:
+- The file says of a B picture only that it comes 1 ms after the picture before it in the file. Its true time is in its own header,
+  which FFmpeg reads for RealVideo 3 and 4 but not for 2.
+- The last picture of a film in RealVideo 2 was missing.
+- RealVideo 1 went on with the picture it was at, even after a jump.
+- A jump to behind the last keyframe was refused, since FFmpeg took it for an error that no other keyframe follows.
+- After a jump FFmpeg read on in the middle of a packet or a block of sound when it had been in the middle of one before.
+- The first block of sound after a jump had the time of the jump, up to some seconds too early: the parser forgets the time of the
+  first packet when that one does not say where in the file it lies.
+- A picture that is said to be larger than what is left of the file ended the film with an error. It is left out now, as other
+  damaged ones are.
+
+--- a/libavcodec/rv10.c
++++ b/libavcodec/rv10.c
+@@ -563,6 +563,13 @@
+ 
+     /* no supplementary picture */
+     if (buf_size == 0) {
++        /* special case for last picture */
++        if (!s->low_delay && s->next_pic.ptr) {
++            if ((ret = av_frame_ref(pict, s->next_pic.ptr->f)) < 0)
++                return ret;
++            ff_mpv_unref_picture(&s->next_pic);
++            *got_frame = 1;
++        }
+         return 0;
+     }
+ 
+@@ -644,6 +651,7 @@
+     FF_CODEC_DECODE_CB(rv10_decode_frame),
+     .close          = ff_mpv_decode_close,
+     .p.capabilities = AV_CODEC_CAP_DR1,
++    .flush          = ff_mpeg_flush,
+     .p.max_lowres   = 3,
+     .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP,
+ };
+--- a/libavcodec/rv34_parser.c
++++ b/libavcodec/rv34_parser.c
+@@ -51,7 +51,16 @@
+     }
+ 
+     hdr = AV_RB32(buf + 9 + *buf * 8);
+-    if (avctx->codec_id == AV_CODEC_ID_RV30) {
++    if (avctx->codec_id == AV_CODEC_ID_RV20) {
++        /* only from this version on it has B-frames, and a clock like the later ones */
++        if (avctx->extradata_size < 8 || (AV_RB32(avctx->extradata + 4) >> 20 & 0xFF) < 2) {
++            *poutbuf = buf;
++            *poutbuf_size = buf_size;
++            return buf_size;
++        }
++        type = (hdr >> 30) & 3;
++        pts  = (hdr >> 10) & 0x1FFF;
++    } else if (avctx->codec_id == AV_CODEC_ID_RV30) {
+         type = (hdr >> 27) & 3;
+         pts  = (hdr >>  7) & 0x1FFF;
+     } else {
+@@ -76,7 +85,7 @@
+ }
+ 
+ const AVCodecParser ff_rv34_parser = {
+-    .codec_ids      = { AV_CODEC_ID_RV30, AV_CODEC_ID_RV40 },
++    .codec_ids      = { AV_CODEC_ID_RV20, AV_CODEC_ID_RV30, AV_CODEC_ID_RV40 },
+     .priv_data_size = sizeof(RV34ParseContext),
+     .parser_parse   = rv34_parse,
+ };
+--- a/libavformat/rmdec.c
++++ b/libavformat/rmdec.c
+@@ -798,6 +798,7 @@
+         pkt->data[0] = 0;
+         AV_WL32(pkt->data + 1, 1);
+         AV_WL32(pkt->data + 5, 0);
++        pkt->pos = avio_tell(pb);
+         if ((ret = avio_read(pb, pkt->data + 9, len)) != len) {
+             av_packet_unref(pkt);
+             av_log(s, AV_LOG_ERROR, "Failed to read %d bytes\n", len);
+@@ -811,7 +812,9 @@
+     if((seq & 0x7F) == 1 || vst->curpic_num != pic_num){
+         if (len2 > ffio_limit(pb, len2)) {
+             av_log(s, AV_LOG_ERROR, "Impossibly sized packet\n");
+-            return AVERROR_INVALIDDATA;
++            avio_skip(pb, len);
++            rm->remaining_len = 0;
++            return 1;
+         }
+         vst->slices = ((hdr & 0x3F) << 1) + 1;
+         vst->videobufsize = len2 + 8*vst->slices + 1;
+@@ -910,8 +913,10 @@
+ 
+             if (flags & 2)
+                 y = ast->sub_packet_cnt = 0;
+-            if (!y)
++            if (!y) {
+                 ast->audiotimestamp = timestamp;
++                ast->pktpos = avio_tell(pb);
++            }
+ 
+             switch (ast->deint_id) {
+                 case DEINT_ID_INT4:
+@@ -993,6 +998,7 @@
+         memcpy(pkt->data, ast->pkt.data + st->codecpar->block_align * //FIXME avoid this
+                (ast->sub_packet_h * ast->audio_framesize / st->codecpar->block_align - rm->audio_pkt_cnt),
+                st->codecpar->block_align);
++        pkt->pos = ast->pktpos;
+     }
+     rm->audio_pkt_cnt--;
+     if ((pkt->pts = ast->audiotimestamp) != AV_NOPTS_VALUE) {
+@@ -1142,6 +1148,9 @@
+     if (ff_seek_frame_binary(s, stream_index, pts, flags) < 0)
+         return -1;
+     rm->audio_pkt_cnt = 0;
++    rm->remaining_len = 0;
++    for (int i = 0; i < s->nb_streams; i++)
++        ((RMStream *)s->streams[i]->priv_data)->sub_packet_cnt = 0;
+     return 0;
+ }
+ 
+--- a/libavformat/seek.c
++++ b/libavformat/seek.c
+@@ -463,6 +463,10 @@
+ 
+         // May pass pos_limit instead of -1.
+         ts = read_timestamp(s, stream_index, &pos, INT64_MAX, read_timestamp_func);
++        if (ts == AV_NOPTS_VALUE) {
++            pos = pos_max;
++            ts  = ts_max;
++        }
+         if (pos == pos_max)
+             no_change++;
+         else
+@@ -472,10 +476,6 @@
+                 pos_min, pos, pos_max,
+                 av_ts2str(ts_min), av_ts2str(ts), av_ts2str(ts_max), av_ts2str(target_ts),
+                 pos_limit, start_pos, no_change);
+-        if (ts == AV_NOPTS_VALUE) {
+-            av_log(s, AV_LOG_ERROR, "read_timestamp() failed in the middle\n");
+-            return -1;
+-        }
+         if (target_ts <= ts) {
+             pos_limit = start_pos - 1;
+             pos_max   = pos;

@@ -522,6 +522,8 @@ public:
   std::deque<Packet> waiting_audio;
   /** Where the sound written so far ends by its length, in seconds of the content. INFINITY before the first of it. */
   double audio_end = INFINITY;
+  /** By how much the sound written so far ends later than its times say, from the least to the most over these last seconds. */
+  struct Lateness { double least = INFINITY, most = -INFINITY, seconds = 0; } lateness;
   /** Where the viewer is at the start of the film or after a seek, in seconds of the content. */
   double heard_from = 0;
   /** What the init segment says about AAC. All of the sound has to be like that. */
@@ -1274,7 +1276,15 @@ public:
     // reach the output. A file whose first track is a codec this build has no decoder for would otherwise play silent,
     // while a perfectly usable second track sat next to it. An explicit choice is still honoured as made.
     if (selected_valid) return selected_audio_index;
+    if (const int filled = filled_track(AVMEDIA_TYPE_AUDIO); filled >= 0) return filled;
     return first_default >= 0 ? first_default : first_usable >= 0 ? first_usable : first_audio;
+  }
+
+  bool is_realmedia() const { return !strcmp(input_format_context->iformat->name, "rm"); }
+
+  /** RealMedia can name a track for each speed of a connection and hold packets for one of them only. -1 where this does not matter. */
+  int filled_track(AVMediaType type) const {
+    return is_realmedia() ? av_find_best_stream(input_format_context, type, -1, -1, nullptr, 0) : -1;
   }
 
   void init_input() {
@@ -1298,6 +1308,8 @@ public:
         "Could not open input: " + ffmpegErrStr(ret)
       );
     }
+    // it spreads the sound of some seconds over as many seconds of pictures, and all of it is needed for the first of it
+    sound_ahead = is_realmedia();
   }
 
   void destroy_input() {
@@ -1397,10 +1409,12 @@ public:
     // decided the whole file was unplayable, and a cover image is a video stream to lavf as well: picking
     // one makes every seek and every thumbnail read from a single still.
     int fallback = -1;
+    const int filled = filled_track(AVMEDIA_TYPE_VIDEO);
     for (int i = 0; i < number_of_streams; i++) {
       AVStream* in_stream = input_format_context->streams[i];
       AVCodecParameters* in_codecpar = in_stream->codecpar;
       if (in_codecpar->codec_type != AVMEDIA_TYPE_VIDEO) continue;
+      if (filled >= 0 && i != filled) continue;
       if (in_stream->disposition & AV_DISPOSITION_ATTACHED_PIC) continue;
       if (software) {
         if (!avcodec_find_decoder(in_codecpar->codec_id)) continue;
@@ -1920,6 +1934,7 @@ public:
     waiting_audio.clear();
     place = {};
     audio_end = INFINITY;
+    lateness = {};
     unseen_until = 0;
     newest_picture = -INFINITY;
     after_copied_audio = false;
@@ -2006,7 +2021,6 @@ public:
         pkt.reset(av_packet_alloc());
         if (!pkt) throw bad_alloc();
         int ret = read_packet(pkt.get());
-        if (ret == AVERROR(EAGAIN)) continue;
         if (ret == AVERROR_EOF) demux_eof = true;
         if (ret < 0) return ret;
         note_picture(pkt.get());
@@ -2048,6 +2062,14 @@ public:
     return content_seconds(time, input_format_context->streams[pkt->stream_index]->time_base) * 1000;
   }
 
+  /** Some formats, RealMedia among them, take the end of a film that was cut off for an error, and a cancelled read as well. */
+  int read_frame(AVPacket* pkt) {
+    int ret;
+    while ((ret = av_read_frame(input_format_context, pkt)) == AVERROR(EAGAIN));
+    const auto* input = input_format_context->pb;
+    return ret >= 0 || !input->eof_reached ? ret : input->error == AVERROR_EXIT ? AVERROR_EXIT : AVERROR_EOF;
+  }
+
   /**
    * Goes to the last keyframe at or before the target, and leaves it to read_packet() with what has been read behind it. An index leads
    * there. A transport stream has none, and a jump in it lands at any packet, so this starts before the target and looks.
@@ -2063,8 +2085,7 @@ public:
         if (found && (passed || !back)) return 0;
         Packet pkt(av_packet_alloc());
         if (!pkt) throw bad_alloc();
-        const int ret = av_read_frame(input_format_context, pkt.get());
-        if (ret == AVERROR(EAGAIN)) continue;
+        const int ret = read_frame(pkt.get());
         if (ret == AVERROR_EXIT) return ret;
         // the end of the film, or of what can be read of it
         if (ret < 0 && found) return 0;
@@ -2096,7 +2117,7 @@ public:
       if (const int ret = find_sound(); ret < 0) return ret;
     for (;;) {
       if (place.packets.empty()) {
-        if (const int ret = av_read_frame(input_format_context, pkt); ret < 0) return ret;
+        if (const int ret = read_frame(pkt); ret < 0) return ret;
       } else {
         av_packet_move_ref(pkt, place.packets.front().get());
         place.packets.pop_front();
@@ -2129,7 +2150,7 @@ public:
         if (at == place.packets.size()) {
           Packet next(av_packet_alloc());
           if (!next) throw bad_alloc();
-          const int ret = av_read_frame(input_format_context, next.get());
+          const int ret = read_frame(next.get());
           if ((ended = ret == AVERROR_EOF)) break;
           if (ret < 0) return ret;
           place.packets.push_back(std::move(next));
@@ -2159,11 +2180,15 @@ public:
       // as far as the sound is ahead, or those 10 s where none comes
       const double before = min(from, keyframe) - clamp(sound - keyframe, 500.0, 10000.0);
       // only the index of the sound leads to what lies before the first picture, and an empty track has none
-      if (before <= 0 && !avformat_index_get_entries_count(track)) break;
+      if (before <= 0 && !avformat_index_get_entries_count(track) && !is_realmedia()) break;
       if (from == target) place.keyframe = pos;
       place.packets.clear();
       from = before;
-      if (from <= 0) return av_seek_frame(input_format_context, audio_index, offset_in(track->time_base), AVSEEK_FLAG_BACKWARD);
+      // which in a RealMedia film can also lead behind it
+      if (from <= 0) {
+        const int ret = av_seek_frame(input_format_context, audio_index, offset_in(track->time_base), AVSEEK_FLAG_BACKWARD);
+        return is_realmedia() && (ret < 0 || avio_tell(input_format_context->pb) > pos) ? seek_to_start() : ret;
+      }
       const int64_t earlier = offset_in(base) + av_rescale_q(from * 1000, AV_TIME_BASE_Q, base);
       if (const int ret = av_seek_frame(input_format_context, video_stream_index, earlier, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
     }
@@ -2965,6 +2990,20 @@ public:
     return min(back, unseen_until) - max(end, unseen_from) > JOIN && unseen_from - end < JOIN && back - unseen_until < FRAGMENT_SECONDS;
   }
 
+  /**
+   * RealMedia says when its sound was heard, and the clock of the sound was often another one: what is called 8000 Hz came at 8018, which
+   * makes it 2.5 s too long after 18 minutes. What it was off throughout 10 s, the resampler makes up for in the next 10.
+   */
+  void keep_in_time(const AVPacket* pkt) {
+    if (!is_realmedia() || audio_end == INFINITY) return;
+    const double late = audio_end - audio_time(pkt);
+    lateness = { min(lateness.least, late), max(lateness.most, late), lateness.seconds + audio_length(pkt) };
+    if (lateness.seconds < 10) return;
+    const double off = clamp(0.0, lateness.least, lateness.most);
+    lateness = {};
+    if (abs(off) > 0.02) swr_set_compensation(audio_resampler, -lround(off * audio_avcc->sample_rate), 10 * audio_avcc->sample_rate);
+  }
+
   void write_audio(bool at_end = false) {
     while (!waiting_audio.empty()) {
       AVStream* out_stream = output_format_context->streams[streams_list[audio_index]];
@@ -2985,6 +3024,7 @@ public:
       waiting_audio.pop_front();
       if (aac_changes(pkt)) convert_copied_audio(pkt, out_stream);
       if (needs_audio_transcoding) {
+        keep_in_time(pkt);
         if (transcode_audio(pkt, out_stream) < 0) printf("ERROR: could not transcode audio\n");
         if (audio_pts_initialized) audio_end = encoded_seconds();
       } else if (!filter_audio_packet(pkt)) {

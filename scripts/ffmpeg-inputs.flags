@@ -6,7 +6,8 @@
 # recordings
 --enable-demuxer=dhav,gxf,ifv,iv8,kux,luodat,lvf,lxf,mjpeg,mtv,nc,nsv,nuv,pmp,pva,sdr2,swf,ty,vivo,wtv
 
-# older films: Flash, Sorenson and the codecs of Video for Windows
+# older films: RealVideo, Flash, Sorenson and the codecs of Video for Windows
+--enable-decoder=rv10,rv20,rv30,rv40
 --enable-decoder=vp6,vp6a,vp6f
 --enable-decoder=svq1,svq3
 --enable-decoder=cinepak,indeo2,indeo3,indeo4,indeo5,msvideo1

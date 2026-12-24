@@ -241,7 +241,7 @@ export const FIXTURES = [
   })),
   // what ffmpeg can write of older films, of film editing and of films without loss
   ...[
-    ['ffv1.mkv', 'ffv1', 'yuv420p10le'], ['ffvhuff.avi', 'ffvhuff'], ['huffyuv.avi', 'huffyuv', 'yuv422p'],
+    ['rv10.rm', 'rv10'], ['rv20.rm', 'rv20'], ['ffv1.mkv', 'ffv1', 'yuv420p10le'], ['ffvhuff.avi', 'ffvhuff'], ['huffyuv.avi', 'huffyuv', 'yuv422p'],
     ['magicyuv.avi', 'magicyuv', 'yuv444p'], ['utvideo.avi', 'utvideo'], ['cfhd.mov', 'cfhd', 'yuv422p10le'], ['dnxhd.mov', 'dnxhd', 'yuv422p', '-profile:v', 'dnxhr_sq'],
     ['prores.mov', 'prores_ks', 'yuv422p10le', '-bsf:v', 'prores_metadata=color_primaries=unknown:color_trc=unknown:colorspace=unknown'],
   ].map(([name, encoder, layout = 'yuv420p', ...options]) => ({
@@ -917,6 +917,14 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-filter:a', 'aselect=0', '-c:a', 'aac'],
   },
   {
+    name: 'real.rm',
+    why: 'a film of RealPlayer, whose sound is spread over its pictures and runs by another clock',
+    seconds: 60,
+    inputs: inputs('64x48', 10),
+    args: [...encode(10), '-c:v', 'rv20', '-c:a', 'ac3'],
+    spreadSound: true,
+  },
+  {
     name: 'left-out.avi',
     why: 'a recorder was too slow for half a second of pictures before the keyframe at 1.9 s. An AVI has an empty packet for each',
     seconds: 6,
@@ -1325,6 +1333,54 @@ const packHeader = async (path) => {
   await writeFile(path, Buffer.concat([file.subarray(0, start), box('moov', box('cmov', Buffer.concat([box('dcom', Buffer.from('zlib')), packed])))]))
 }
 
+/**
+ * Gives a RealMedia film the sound of RealPlayer, which ffmpeg cannot write: a beep every 0.9 s, in SIPR, whose frames have 19 bytes and last 18 ms. 12 packets
+ * hold 72 of them in turns, so the first frame is only whole with all of the packets. Those lie beside as many seconds of pictures in the first half of the
+ * film, and all in one place in the second. Their times say 0.5 % less than the sound lasts. The index knows only where the first of them lies, behind the
+ * first picture. In front are two tracks for another speed of the connection, without a packet. And each picture is in one piece, not in slices as ffmpeg
+ * writes them.
+ */
+const spreadSound = async (path, seconds) => {
+  const file = await readFile(path)
+  const chunks = []
+  for (let at = 0; at < file.length; at += chunks.at(-1).length) chunks.push(file.subarray(at, at + file.readUInt32BE(at + 4)))
+  const named = (name) => chunks.filter((chunk) => chunk.toString('latin1', 0, 4) === name)
+  const tracks = named('MDPR'), [data] = named('DATA'), [about] = named('PROP')
+  const others = tracks.map((track) => Buffer.from(track))
+  tracks.forEach((track, i) => track.writeUInt16BE(2 + i, 10))
+  const header = tracks[1].subarray(tracks[1].indexOf('.ra4') - 8)
+  for (const [value, at] of [[1, 22], [0, 24], [19, 26], [12, 40], [6 * 19, 42], [8000, 48]]) header.writeUInt16BE(value, at)
+  header.write('Int4', header.indexOf('Int0'))
+  header.write('sipr', header.indexOf('dnet'))
+  // a packet says its length, its track, its time and whether it is a keyframe, and zeros are the end
+  const packet = (track, time, key, body) => {
+    const head = Buffer.alloc(12)
+    for (const [value, at] of [[12 + body.length, 2], [track, 4]]) head.writeUInt16BE(value, at)
+    head.writeUInt32BE(time, 6)
+    head[11] = key ? 2 : 0
+    return Buffer.concat([head, body])
+  }
+  const pictures = []
+  for (let at = 18, length; (length = data.readUInt16BE(at + 2)); at += length) {
+    if (!data.readUInt16BE(at + 4)) pictures.push(packet(2, data.readUInt32BE(at + 6), data[at + 11], Buffer.concat([Buffer.from([0x40, 1]), data.subarray(at + 19, at + length)])))
+  }
+  const silence = Buffer.alloc(19), beep = Buffer.from('5cde0d8c3a08d5c11a676d097934c1fbedc169', 'hex')
+  const sound = Array.from({ length: Math.floor(seconds / 1.296) * 12 }, (_, i) => {
+    const first = Math.floor(i / 12) * 72 + i % 12
+    return packet(3, (i < seconds * 4.6 ? i : i - i % 12) * 108 / 1.005, i % 12 === 0, Buffer.concat([0, 1, 2, 3, 4, 5].map((part) => (first + part * 12) % 50 < 8 ? beep : silence)))
+  })
+  const front = [...chunks.filter((chunk) => chunk !== data && !tracks.includes(chunk)), ...others, ...tracks]
+  const start = Buffer.concat(front).length
+  const index = Buffer.alloc(34)
+  index.write('INDX')
+  for (const [value, at] of [[34, 4], [1, 10], [start + 34 + 18 + pictures[0].length, 26]]) index.writeUInt32BE(value, at)
+  index[15] = 3
+  about.writeUInt32BE(start, 38)
+  about.writeUInt32BE(start + 34, 42)
+  const all = [...pictures, ...sound].sort((a, b) => a.readUInt32BE(6) - b.readUInt32BE(6))
+  await writeFile(path, Buffer.concat([...front, index, data.subarray(0, 18), ...all]))
+}
+
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
   if (fixture.bytes) {
@@ -1393,6 +1449,7 @@ const build = async (fixture) => {
   if (fixture.shiftSound) await shiftSound(target)
   if (fixture.cuts) await cutParts(target, fixture.cuts)
   if (fixture.packHeader) await packHeader(target)
+  if (fixture.spreadSound) await spreadSound(target, fixture.seconds)
   if (fixture.prepend) await writeFile(target, Buffer.concat([Buffer.from(fixture.prepend), await readFile(target)]))
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }

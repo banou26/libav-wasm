@@ -144,10 +144,11 @@ for (const [name, codec, depth, chroma, count] of [
 }
 
 test('older films, those of film editing and those without loss come out as ffmpeg decodes them', async ({ page }) => {
-  const asTheyAre = ['ffv1.mkv', 'ffvhuff.avi', 'huffyuv.avi', 'magicyuv.avi', 'utvideo.avi', 'cfhd.mov', 'dnxhd.mov', 'prores.mov']
+  const asTheyAre = ['rv10.rm', 'rv20.rm', 'ffv1.mkv', 'ffvhuff.avi', 'huffyuv.avi', 'magicyuv.avi', 'utvideo.avi', 'cfhd.mov', 'dnxhd.mov', 'prores.mov']
   const converted = [['svq1.mov', 'yuv420p'], ['cinepak.avi', 'yuv444p'], ['msvideo1.avi', 'yuv444p']]
   for (const [name, layout] of [...asTheyAre.map(name => [name]), ...converted]) {
-    const { stdout } = await promisify(execFile)('ffmpeg', ['-v', 'error', '-i', join(FIXTURE_DIR, name), ...layout ? ['-pix_fmt', layout] : [], '-f', 'framehash', '-hash', 'sha256', '-'])
+    // in plain C, since the pictures of RealVideo depend on the processor
+    const { stdout } = await promisify(execFile)('ffmpeg', ['-v', 'error', '-cpuflags', '0', '-i', join(FIXTURE_DIR, name), ...layout ? ['-pix_fmt', layout] : [], '-f', 'framehash', '-hash', 'sha256', '-'])
     const theirs = stdout.split('\n').filter(line => /^\d/.test(line)).map((line, i) => [i * 100, line.split(', ').at(-1)])
     const { pictures } = await page.evaluate(name => window.harness.follow(name, {}), name)
     expect(theirs.length, name).toBe(10)
@@ -622,6 +623,55 @@ test('the pictures behind some that an AVI left out keep their times after a jum
   const [whole, after] = await page.evaluate(() => Promise.all([{ from: 3_200 }, { seek: 3.2 }].map(async options =>
     (await window.harness.follow('left-out.avi', { ...options, first: true })).pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256]))))
   expect(after[0]).toEqual(whole.find(([ptsMs]) => ptsMs === 3_200))
+})
+
+// the pictures of one are whole, and those of the other in slices
+for (const [name, bytes] of [['real.rm', 2], ['rv20.rm', 10]]) {
+  test(`a film of RealPlayer that was cut off within its last picture plays up to there (${name})`, async ({ page }) => {
+    const [whole, cut] = await page.evaluate(async ([name, bytes]) => {
+      const { length } = await (await fetch(`/size?name=${name}`)).json()
+      return Promise.all([length, length - bytes].map(async end => (await window.harness.follow(name, { end })).pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256])))
+    }, [name, bytes])
+    expect(cut.length).toBeGreaterThan(8)
+    expect(cut).toEqual(whole.slice(0, -1))
+  })
+}
+
+test('a jump in a film of RealPlayer leads to its first picture, to its last and to any between them', async ({ page }) => {
+  const [first, last] = await page.evaluate(() => Promise.all([0, 59.75].map(async seek => (await window.harness.follow('real.rm', { seek })).pictures.map(({ ptsMs }) => ptsMs))))
+  expect(first).toEqual(Array.from({ length: 600 }, (_, i) => i * 100))
+  expect(last).toEqual([59_800, 59_900])
+
+  // it depends on what lies there, so many
+  const places = Array.from({ length: 85 }, (_, i) => 500 + i * 700)
+  expect(await page.evaluate(async places => {
+    const film = await window.harness.software('real.rm')
+    const found = []
+    try {
+      await film.init()
+      for (const place of places) {
+        await film.seek(place / 1000 - 0.05)
+        found.push(Math.round((await film.readVideo({ maxFrames: 1 })).frames[0].ptsMs))
+      }
+    } finally { await film.destroy() }
+    return found
+  }, places)).toEqual(places)
+})
+
+test('the sound of a film of RealPlayer keeps to its pictures, also after a jump', async ({ page }) => {
+  const places = [22.2, 38.2, 0]
+  const { whole, jumps } = await page.evaluate(places => window.harness.song('real.rm', places, { video: 'software' }), places)
+  // it beeps every 0.9 s, which the film calls 0.5 % less, and a beep is loud after 26 ms
+  const times = ({ beeps }) => beeps.map(([second, ms]) => second * 1000 + ms - 26)
+  const late = sound => Math.max(...times(sound).map(ms => Math.abs(ms - Math.round(ms / (900 / 1.005)) * (900 / 1.005))))
+  expect(whole.beeps.length).toBe(67)
+  // 300 ms at the end if nothing were done about it
+  expect(late(whole)).toBeLessThan(120)
+  for (const [i, jump] of jumps.entries()) {
+    expect(jump.start, `after a jump to ${places[i]} s`).toBeLessThanOrEqual(places[i])
+    expect(times(jump)[0], `after a jump to ${places[i]} s`).toBeLessThan(places[i] * 1000 + 900)
+    expect(late(jump), `after a jump to ${places[i]} s`).toBeLessThan(40)
+  }
 })
 
 // a Flash film whose sound starts before its picture, and a raw stream, which has no times
