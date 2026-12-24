@@ -36,25 +36,26 @@ RealMedia, the films of RealPlayer, had these faults, all of them still in FFmpe
  };
 --- a/libavcodec/rv34_parser.c
 +++ b/libavcodec/rv34_parser.c
-@@ -51,7 +51,16 @@
+@@ -51,7 +51,17 @@
      }
  
      hdr = AV_RB32(buf + 9 + *buf * 8);
 -    if (avctx->codec_id == AV_CODEC_ID_RV30) {
 +    if (avctx->codec_id == AV_CODEC_ID_RV20) {
++        type = (hdr >> 30) & 3;
++        pts  = (hdr >> 10) & 0x1FFF;
 +        /* only from this version on it has B-frames, and a clock like the later ones */
 +        if (avctx->extradata_size < 8 || (AV_RB32(avctx->extradata + 4) >> 20 & 0xFF) < 2) {
++            s->pict_type = rv_to_av_frame_type[type];
 +            *poutbuf = buf;
 +            *poutbuf_size = buf_size;
 +            return buf_size;
 +        }
-+        type = (hdr >> 30) & 3;
-+        pts  = (hdr >> 10) & 0x1FFF;
 +    } else if (avctx->codec_id == AV_CODEC_ID_RV30) {
          type = (hdr >> 27) & 3;
          pts  = (hdr >>  7) & 0x1FFF;
      } else {
-@@ -76,7 +85,7 @@
+@@ -76,7 +86,7 @@
  }
  
  const AVCodecParser ff_rv34_parser = {

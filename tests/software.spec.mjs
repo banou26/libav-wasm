@@ -473,12 +473,12 @@ test('invalid requests leave the software playback cursor intact', async ({ page
   expect(result.pts).toBe(0)
 })
 
-// keyframes at 0 and 10 s, then two films with one every second
-for (const name of ['h264-bframes-aac.mkv', 'hevc10-opengop-aac.mkv', 'mpeg2-only.mkv']) {
+// keyframes at 0 and 10 s, then three films with one every second
+for (const name of ['h264-bframes-aac.mkv', 'hevc10-opengop-aac.mkv', 'mpeg2-only.mkv', 'real.rm']) {
   test(`a decoder too slow for the sound hands out whole pictures, in order and up to the last (${name})`, async ({ page }) => {
     const { whole, followed } = await page.evaluate(async name => ({
       whole: (await window.harness.follow(name, {})).pictures,
-      followed: (await window.harness.follow(name, { from: 0, pass: 90, tick: 30 })).pictures,
+      followed: (await window.harness.follow(name, { from: 0, pass: 300, tick: 30 })).pictures,
     }), name)
     const bytes = new Map(whole.map(({ ptsMs, sha256 }) => [ptsMs, sha256]))
     expect(followed.length).toBeGreaterThan(3)
