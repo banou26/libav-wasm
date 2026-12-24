@@ -63,6 +63,7 @@ COMMON = --bind \
 	-s ALLOW_MEMORY_GROWTH=1 \
 	-s EXPORTED_RUNTIME_METHODS=getExceptionMessage \
 	-s MODULARIZE=1 \
+	-s USE_ZLIB=1 \
 	-lavcodec -lavformat -lswresample -lswscale -lavutil $(wildcard $(PREFIX)/lib/libdav1d.a) -lm
 
 SOURCES = src/main.cpp Makefile scripts/whole-vectors.mjs $(FFMPEG_LIBS)

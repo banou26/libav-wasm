@@ -13,7 +13,7 @@ import { appendFile, mkdir, readFile, writeFile, readdir, stat } from 'node:fs/p
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { crc32 } from 'node:zlib'
+import { crc32, deflateSync } from 'node:zlib'
 
 const run = promisify(execFile)
 
@@ -238,6 +238,36 @@ export const FIXTURES = [
     seconds: 2,
     inputs: ['-f', 'lavfi', '-i', `testsrc2=s=${size}:r=${fps}`, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000'],
     args: ['-c:v', 'dvvideo', '-pix_fmt', layout, '-c:a', 'pcm_s16le', '-ac', '2'],
+  })),
+  // what ffmpeg can write of older films, of film editing and of films without loss
+  ...[
+    ['rv10.rm', 'rv10'], ['rv20.rm', 'rv20'], ['ffv1.mkv', 'ffv1', 'yuv420p10le'], ['ffvhuff.avi', 'ffvhuff'], ['huffyuv.avi', 'huffyuv', 'yuv422p'],
+    ['magicyuv.avi', 'magicyuv', 'yuv444p'], ['utvideo.avi', 'utvideo'], ['cfhd.mov', 'cfhd', 'yuv422p10le'], ['dnxhd.mov', 'dnxhd', 'yuv422p', '-profile:v', 'dnxhr_sq'],
+    ['prores.mov', 'prores_ks', 'yuv422p10le', '-bsf:v', 'prores_metadata=color_primaries=unknown:color_trc=unknown:colorspace=unknown'],
+  ].map(([name, encoder, layout = 'yuv420p', ...options]) => ({
+    name,
+    why: 'a format that no browser plays, in the layout it is mostly found in',
+    seconds: 1,
+    inputs: ['-f', 'lavfi', '-i', 'testsrc2=s=256x144:r=10'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', encoder, '-pix_fmt', layout, '-g', '5', ...options],
+  })),
+  ...[['svq1.mov', 'svq1', 'yuv410p', { packHeader: true }], ['cinepak.avi', 'cinepak', 'rgb24'], ['msvideo1.avi', 'msvideo1', 'rgb555le']].map(([name, encoder, layout, more]) => ({
+    name,
+    why: 'its pictures come in a layout that nothing can draw. The square on them is white and the rest black, which stay exact when they are converted',
+    seconds: 1,
+    inputs: ['-f', 'lavfi', '-i', "color=s=64x64:r=10,format=gray,geq=lum='255*eq(floor(X/16)+4*floor(Y/16),N)'"],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', encoder, '-pix_fmt', layout, '-g', '5'],
+    ...more,
+  })),
+  ...['palette.avi', 'palette.mov'].map(name => ({
+    name,
+    why: 'a film in 8 bit has its colours in its header, and swscale turns them into those of BT.601, also above SD',
+    seconds: 4,
+    inputs: ['-f', 'lavfi', '-i', 'color=s=64x580:r=1:d=4,geq=r=200:g=40:b=40,split[a][b];[a]palettegen[p];[b][p]paletteuse'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'rawvideo'],
   })),
   ...['libvpx', 'flv', 'h263', 'wmv1', 'wmv2', 'msmpeg4v2', 'msmpeg4'].map(encoder => ({
     name: `${encoder}-only.mkv`,
@@ -887,6 +917,24 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-filter:a', 'aselect=0', '-c:a', 'aac'],
   },
   {
+    name: 'real.rm',
+    why: 'a film of RealPlayer, whose sound is spread over its pictures and runs by another clock',
+    seconds: 60,
+    inputs: inputs('64x48', 10),
+    args: [...encode(10), '-c:v', 'rv20', '-c:a', 'ac3'],
+    spreadSound: true,
+  },
+  {
+    name: 'left-out.avi',
+    why: 'a recorder was too slow for half a second of pictures before the keyframe at 1.9 s. An AVI has an empty packet for each',
+    seconds: 6,
+    inputs: inputs(),
+    args: [
+      '-filter:v', `${colourByTime},select='not(between(t,1.4,1.85))'`, '-fps_mode', 'vfr', '-force_key_frames', 'expr:gte(t,n_forced*1.9)',
+      '-g', '100', '-sc_threshold', '1000000000', '-c:v', 'mpeg4', '-q:v', '4', '-c:a', 'ac3',
+    ],
+  },
+  {
     name: 'early-sound.mp4',
     why: 'the same with 8 s in an mp4, whose tracks FFmpeg reads side by side, however far apart they lie in the file',
     seconds: 20,
@@ -1269,6 +1317,69 @@ const cutParts = async (path, parts) => {
   }))]))
 }
 
+/** Compresses the header of a QuickTime film, as QuickTime did for the web. ffmpeg writes it behind everything else. */
+const packHeader = async (path) => {
+  const file = await readFile(path)
+  const start = file.lastIndexOf('moov') - 4
+  const box = (kind, body) => {
+    const head = Buffer.alloc(8)
+    head.writeUInt32BE(8 + body.length)
+    head.write(kind, 4)
+    return Buffer.concat([head, body])
+  }
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(file.length - start)
+  const packed = box('cmvd', Buffer.concat([length, deflateSync(file.subarray(start))]))
+  await writeFile(path, Buffer.concat([file.subarray(0, start), box('moov', box('cmov', Buffer.concat([box('dcom', Buffer.from('zlib')), packed])))]))
+}
+
+/**
+ * Gives a RealMedia film the sound of RealPlayer, which ffmpeg cannot write: a beep every 0.9 s, in SIPR, whose frames have 19 bytes and last 18 ms. 12 packets
+ * hold 72 of them in turns, so the first frame is only whole with all of the packets, and those lie beside as many seconds of pictures. Their times say
+ * 0.5 % less than the sound lasts. The index knows only where the first of them lies, behind the first picture. In front are two tracks for another speed of
+ * the connection, without a packet. And each picture is in one piece, not in slices as ffmpeg writes them.
+ */
+const spreadSound = async (path, seconds) => {
+  const file = await readFile(path)
+  const chunks = []
+  for (let at = 0; at < file.length; at += chunks.at(-1).length) chunks.push(file.subarray(at, at + file.readUInt32BE(at + 4)))
+  const named = (name) => chunks.filter((chunk) => chunk.toString('latin1', 0, 4) === name)
+  const tracks = named('MDPR'), [data] = named('DATA'), [about] = named('PROP')
+  const others = tracks.map((track) => Buffer.from(track))
+  tracks.forEach((track, i) => track.writeUInt16BE(2 + i, 10))
+  const header = tracks[1].subarray(tracks[1].indexOf('.ra4') - 8)
+  for (const [value, at] of [[1, 22], [0, 24], [19, 26], [12, 40], [6 * 19, 42], [8000, 48]]) header.writeUInt16BE(value, at)
+  header.write('Int4', header.indexOf('Int0'))
+  header.write('sipr', header.indexOf('dnet'))
+  // a packet says its length, its track, its time and whether it is a keyframe, and zeros are the end
+  const packet = (track, time, key, body) => {
+    const head = Buffer.alloc(12)
+    for (const [value, at] of [[12 + body.length, 2], [track, 4]]) head.writeUInt16BE(value, at)
+    head.writeUInt32BE(time, 6)
+    head[11] = key ? 2 : 0
+    return Buffer.concat([head, body])
+  }
+  const pictures = []
+  for (let at = 18, length; (length = data.readUInt16BE(at + 2)); at += length) {
+    if (!data.readUInt16BE(at + 4)) pictures.push(packet(2, data.readUInt32BE(at + 6), data[at + 11], Buffer.concat([Buffer.from([0x40, 1]), data.subarray(at + 19, at + length)])))
+  }
+  const silence = Buffer.alloc(19), beep = Buffer.from('5cde0d8c3a08d5c11a676d097934c1fbedc169', 'hex')
+  const sound = Array.from({ length: Math.floor(seconds / 1.296) * 12 }, (_, i) => {
+    const first = Math.floor(i / 12) * 72 + i % 12
+    return packet(3, i * 108 / 1.005, i % 12 === 0, Buffer.concat([0, 1, 2, 3, 4, 5].map((part) => (first + part * 12) % 50 < 8 ? beep : silence)))
+  })
+  const front = [...chunks.filter((chunk) => chunk !== data && !tracks.includes(chunk)), ...others, ...tracks]
+  const start = Buffer.concat(front).length
+  const index = Buffer.alloc(34)
+  index.write('INDX')
+  for (const [value, at] of [[34, 4], [1, 10], [start + 34 + 18 + pictures[0].length, 26]]) index.writeUInt32BE(value, at)
+  index[15] = 3
+  about.writeUInt32BE(start, 38)
+  about.writeUInt32BE(start + 34, 42)
+  const all = [...pictures, ...sound].sort((a, b) => a.readUInt32BE(6) - b.readUInt32BE(6))
+  await writeFile(path, Buffer.concat([...front, index, data.subarray(0, 18), ...all]))
+}
+
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
   if (fixture.bytes) {
@@ -1336,6 +1447,8 @@ const build = async (fixture) => {
   if (fixture.timePairs) await timePairs(target)
   if (fixture.shiftSound) await shiftSound(target)
   if (fixture.cuts) await cutParts(target, fixture.cuts)
+  if (fixture.packHeader) await packHeader(target)
+  if (fixture.spreadSound) await spreadSound(target, fixture.seconds)
   if (fixture.prepend) await writeFile(target, Buffer.concat([Buffer.from(fixture.prepend), await readFile(target)]))
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }

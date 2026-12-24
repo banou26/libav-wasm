@@ -6,6 +6,21 @@
 # recordings
 --enable-demuxer=dhav,gxf,ifv,iv8,kux,luodat,lvf,lxf,mjpeg,mtv,nc,nsv,nuv,pmp,pva,sdr2,swf,ty,vivo,wtv
 
+# older films: RealVideo, Flash, Sorenson and the codecs of Video for Windows
+--enable-decoder=rv10,rv20,rv30,rv40
+--enable-decoder=vp6,vp6a,vp6f
+--enable-decoder=svq1,svq3
+--enable-decoder=cinepak,indeo2,indeo3,indeo4,indeo5,msvideo1
+
+# the compressed headers of many QuickTime films, and compressed tracks in Matroska
+--enable-zlib
+
+# film editing
+--enable-decoder=cfhd,dnxhd,prores
+
+# films without loss
+--enable-decoder=ffv1,ffvhuff,huffyuv,lagarith,magicyuv,utvideo
+
 # subtitles
 --enable-demuxer=aqtitle,dvbsub,dvbtxt,jacosub,lrc,mcc,microdvd,mpl2,mpsub,pjs,rcwt,realtext,sami,scc,stl,subviewer
 --enable-demuxer=subviewer1,sup,tedcaptions,vobsub,vplayer

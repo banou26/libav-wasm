@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { FIXTURE_DIR } from '../scripts/fixtures.mjs'
 import { expect, test } from './test.mjs'
 
 test.beforeEach(async ({ page }, info) => {
@@ -139,23 +143,53 @@ for (const [name, codec, depth, chroma, count] of [
   })
 }
 
+test('older films, those of film editing and those without loss come out as ffmpeg decodes them', async ({ page }) => {
+  const asTheyAre = ['rv10.rm', 'rv20.rm', 'ffv1.mkv', 'ffvhuff.avi', 'huffyuv.avi', 'magicyuv.avi', 'utvideo.avi', 'cfhd.mov', 'dnxhd.mov', 'prores.mov']
+  const converted = [['svq1.mov', 'yuv420p'], ['cinepak.avi', 'yuv444p'], ['msvideo1.avi', 'yuv444p']]
+  for (const [name, layout] of [...asTheyAre.map(name => [name]), ...converted]) {
+    // in plain C, since the pictures of RealVideo depend on the processor
+    const { stdout } = await promisify(execFile)('ffmpeg', ['-v', 'error', '-cpuflags', '0', '-i', join(FIXTURE_DIR, name), ...layout ? ['-pix_fmt', layout] : [], '-f', 'framehash', '-hash', 'sha256', '-'])
+    const theirs = stdout.split('\n').filter(line => /^\d/.test(line)).map((line, i) => [i * 100, line.split(', ').at(-1)])
+    const { pictures } = await page.evaluate(name => window.harness.follow(name, {}), name)
+    expect(theirs.length, name).toBe(10)
+    expect(pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256]), name).toEqual(theirs)
+  }
+})
+
+test('a film that does not know its colours names none', async ({ page }) => {
+  const said = await page.evaluate(async () => {
+    const film = await window.harness.software('prores.mov')
+    try {
+      const { videoInfo } = await film.init()
+      const { frames: [picture] } = await film.readVideo({ maxFrames: 1 })
+      return [videoInfo, picture].map(({ colorMatrix, colorPrimaries, colorTransfer }) => [colorMatrix, colorPrimaries, colorTransfer].join())
+    } finally { await film.destroy() }
+  })
+  // ProRes has the number that stands for RGB in other films
+  expect(said).toEqual(Array(2).fill('unknown,unknown,unknown'))
+})
+
 test('a thumbnail probe identifies MPEG-4 Part 2 without opening a muxer', async ({ page }) => {
   const result = await page.evaluate(() => window.harness.probe('mpeg4-dual.mkv'))
   expect(result).toMatchObject({ videoMimeType: '', videoInfo: { codec: 'mpeg4', width: 320, height: 240 } })
 })
 
-test('a film in RGB keeps its colours in the layout that its pictures come in', async ({ page }) => {
-  const picture = await page.evaluate(async () => {
-    const film = await window.harness.software('rgb.mkv')
-    try {
-      await film.init()
-      const { frames: [{ chromaSubsampling, colorRange, colorMatrix, y, u, v }] } = await film.readVideo({ maxFrames: 1 })
-      return { chromaSubsampling, colorRange, colorMatrix, y: y[0], u: u[0], v: v[0] }
-    } finally { await film.destroy() }
+// a red of 200, a green of 40 and a blue of 40, which swscale turns into BT.601 where they come from a palette
+for (const [name, picture] of [
+  ['rgb.mkv', { colorRange: 'full', colorMatrix: 'bt709', y: 74, u: 110, v: 208 }],
+  ...['palette.avi', 'palette.mov'].map(name => [name, { colorRange: 'limited', colorMatrix: 'smpte170m', y: 91, u: 104, v: 198 }]),
+]) {
+  test(`a film in RGB keeps its colours in the layout that its pictures come in (${name})`, async ({ page }) => {
+    expect(await page.evaluate(async name => {
+      const film = await window.harness.software(name)
+      try {
+        await film.init()
+        const { frames: [{ chromaSubsampling, colorRange, colorMatrix, y, u, v }] } = await film.readVideo({ maxFrames: 1 })
+        return { chromaSubsampling, colorRange, colorMatrix, y: y[0], u: u[0], v: v[0] }
+      } finally { await film.destroy() }
+    }, name)).toEqual({ chromaSubsampling: '444', ...picture })
   })
-  // BT.709 for a red of 200, a green of 40 and a blue of 40
-  expect(picture).toEqual({ chromaSubsampling: '444', colorRange: 'full', colorMatrix: 'bt709', y: 74, u: 110, v: 208 })
-})
+}
 
 test('a picture has none of the columns that the film cuts off at its left', async ({ page }) => {
   const picture = await page.evaluate(async () => {
@@ -563,6 +597,66 @@ test('a seek back hands out no picture that was decoded before it', async ({ pag
     } finally { await r.destroy() }
   })
   expect(times).toEqual([3042, 3083])
+})
+
+test('a jump to a picture that needs others shows the same, whatever was shown before', async ({ page }) => {
+  const [first, again] = await page.evaluate(async () => {
+    const bytes = await (await fetch('/media?name=msvideo1.avi')).arrayBuffer()
+    // cut off before its index, which would say what the keyframes are
+    const film = await window.harness.software('msvideo1.avi', { end: new TextDecoder('latin1').decode(bytes).indexOf('idx1') })
+    const show = async () => {
+      await film.seek(0.7)
+      return (await film.readVideo({ maxFrames: 1 })).frames.map(({ ptsMs, y }) => [Math.round(ptsMs), y.join('')])
+    }
+    try {
+      await film.init()
+      const first = await show()
+      while (!(await film.readVideo()).finished);
+      return [first, await show()]
+    } finally { await film.destroy() }
+  })
+  expect(first[0][0]).toBe(700)
+  expect(again).toEqual(first)
+})
+
+test('the pictures behind some that an AVI left out keep their times after a jump', async ({ page }) => {
+  const [whole, after] = await page.evaluate(() => Promise.all([{ from: 3_200 }, { seek: 3.2 }].map(async options =>
+    (await window.harness.follow('left-out.avi', { ...options, first: true })).pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256]))))
+  expect(after[0]).toEqual(whole.find(([ptsMs]) => ptsMs === 3_200))
+})
+
+// the pictures of one are whole, and those of the other in slices
+for (const name of ['real.rm', 'rv20.rm']) {
+  test(`a film of RealPlayer that was cut off within its last picture plays up to there (${name})`, async ({ page }) => {
+    const [whole, cut] = await page.evaluate(async name => {
+      const { length } = await (await fetch(`/size?name=${name}`)).json()
+      return Promise.all([length, length - 10].map(async end => (await window.harness.follow(name, { end })).pictures.map(({ ptsMs, sha256 }) => [ptsMs, sha256])))
+    }, name)
+    expect(cut.length).toBeGreaterThan(8)
+    expect(cut).toEqual(whole.slice(0, -1))
+  })
+}
+
+test('a jump in a film of RealPlayer leads to its first picture and to its last', async ({ page }) => {
+  const [first, last] = await page.evaluate(() => Promise.all([0, 59.75].map(async seek => (await window.harness.follow('real.rm', { seek })).pictures.map(({ ptsMs }) => ptsMs))))
+  expect(first).toEqual(Array.from({ length: 600 }, (_, i) => i * 100))
+  expect(last).toEqual([59_800, 59_900])
+})
+
+test('the sound of a film of RealPlayer keeps to its pictures, also after a jump', async ({ page }) => {
+  const places = [22.2, 44.6, 0]
+  const { whole, jumps } = await page.evaluate(places => window.harness.song('real.rm', places, { video: 'software' }), places)
+  // it beeps every 0.9 s, which the film calls 0.5 % less, and a beep is loud after 26 ms
+  const times = ({ beeps }) => beeps.map(([second, ms]) => second * 1000 + ms - 26)
+  const late = sound => Math.max(...times(sound).map(ms => Math.abs(ms - Math.round(ms / (900 / 1.005)) * (900 / 1.005))))
+  expect(whole.beeps.length).toBe(67)
+  // 300 ms at the end if nothing were done about it
+  expect(late(whole)).toBeLessThan(120)
+  for (const [i, jump] of jumps.entries()) {
+    expect(jump.start, `after a jump to ${places[i]} s`).toBeLessThanOrEqual(places[i])
+    expect(times(jump)[0], `after a jump to ${places[i]} s`).toBeLessThan(places[i] * 1000 + 900)
+    expect(late(jump), `after a jump to ${places[i]} s`).toBeLessThan(40)
+  }
 })
 
 // a Flash film whose sound starts before its picture, and a raw stream, which has no times

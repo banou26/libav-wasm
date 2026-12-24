@@ -19,8 +19,10 @@ Playback depends on the **codecs** in the file.
 
 This table describes the default passthrough mode. It rejects video outside the list at init.
 Software mode and thumbnails also decode MPEG-2, MPEG-4 Part 2, VP8, Theora, VC-1, WMV1/2/3,
-DivX 3, DV, FLV and H.263. Neither mode re-encodes video. See [Dockerfile](./Dockerfile) for the video decoder list. Native FFmpeg
-AV1 support here covers remuxing. Software AV1 pixels require a decoder such as libdav1d.
+DivX 3, DV, FLV, H.263, RealVideo, VP6, Sorenson, Cinepak, Indeo and Microsoft Video 1, then ProRes, DNxHD and CineForm
+from film editing, and FFV1, HuffYUV, Ut Video, MagicYUV and Lagarith, which lose nothing. Neither mode re-encodes video.
+See [Dockerfile](./Dockerfile) and [ffmpeg-inputs.flags](./scripts/ffmpeg-inputs.flags) for the video decoder list. Native
+FFmpeg AV1 support here covers remuxing. Software AV1 pixels require a decoder such as libdav1d.
 
 Timestamps are reported relative to the start of the content, so a format whose clock starts elsewhere
 (mpegts) still lines up with a player's timeline. The fragments carry the same times plus 10 s, every track at its
@@ -29,7 +31,7 @@ audio track's priming, which come before 0, from being negative, and `init()` ha
 takes it off again.
 
 A film that was cut off, as an unfinished download is, plays to its last whole picture in mp4, Matroska, WebM, MPEG-TS,
-AVI, FLV and Ogg. In other formats (.vob, .mpg, .wmv, .nut, raw streams) the last picture can be an incomplete one.
+AVI, FLV, Ogg and RealMedia. In other formats (.vob, .mpg, .wmv, .nut, raw streams) the last picture can be an incomplete one.
 Where sound is missing, for up to ten minutes, there is silence, so what comes after it keeps its time, also after a
 seek into the gap. Where the picture breaks off as well, and both come back together more than three seconds later, as
 between two recordings in one file, the gap stays empty, for the player to go over. Sound in AVI, and FLAC, AC-3, E-AC-3

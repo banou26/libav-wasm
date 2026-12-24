@@ -1,0 +1,24 @@
+An AVI or QuickTime film in 8 bit has its palette in its header, and FFmpeg gives it to the first packet it reads and to no
+other. That one is gone once a film has been looked into and goes back to its start, and a decoder that is opened again needs it as
+well. Every packet has it now. Still the case in FFmpeg 9.1.
+
+--- a/libavformat/avidec.c
++++ b/libavformat/avidec.c
+@@ -1519,7 +1521,6 @@
+                        "Failed to allocate data for palette\n");
+             } else {
+                 memcpy(pal, ast->pal, AVPALETTE_SIZE);
+-                ast->has_pal = 0;
+             }
+         }
+ 
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -10647,7 +10647,6 @@
+                 av_log(mov->fc, AV_LOG_ERROR, "Cannot append palette to packet\n");
+             } else {
+                 memcpy(pal, sc->palette, AVPALETTE_SIZE);
+-                sc->has_palette = 0;
+             }
+         }
+         if (st->codecpar->codec_id == AV_CODEC_ID_MP3 && !ffstream(st)->need_parsing && pkt->size > 4) {

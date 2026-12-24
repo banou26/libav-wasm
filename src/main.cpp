@@ -163,7 +163,14 @@ struct Colours {
   AVColorSpace matrix = AVCOL_SPC_UNSPECIFIED;
 
   static Colours of(const AVCodecParameters* par) { return { par->color_primaries, par->color_trc, par->color_space }; }
-  static Colours of(const AVFrame* frame) { return { frame->color_primaries, frame->color_trc, frame->colorspace }; }
+  /** ProRes writes 0 for what it does not know. That is the matrix of RGB, and stands for nothing in the other two. */
+  static Colours of(const AVFrame* frame) {
+    return {
+      frame->color_primaries ? frame->color_primaries : AVCOL_PRI_UNSPECIFIED,
+      frame->color_trc ? frame->color_trc : AVCOL_TRC_UNSPECIFIED,
+      frame->colorspace ? frame->colorspace : AVCOL_SPC_UNSPECIFIED,
+    };
+  }
   Colours or_else(const Colours& other) const {
     return {
       primaries == AVCOL_PRI_UNSPECIFIED ? other.primaries : primaries,
@@ -515,6 +522,8 @@ public:
   std::deque<Packet> waiting_audio;
   /** Where the sound written so far ends by its length, in seconds of the content. INFINITY before the first of it. */
   double audio_end = INFINITY;
+  /** By how much the sound written so far ends later than its times say, from the least to the most over these last seconds. */
+  struct Lateness { double least = INFINITY, most = -INFINITY, seconds = 0; } lateness;
   /** Where the viewer is at the start of the film or after a seek, in seconds of the content. */
   double heard_from = 0;
   /** What the init segment says about AAC. All of the sound has to be like that. */
@@ -1267,7 +1276,15 @@ public:
     // reach the output. A file whose first track is a codec this build has no decoder for would otherwise play silent,
     // while a perfectly usable second track sat next to it. An explicit choice is still honoured as made.
     if (selected_valid) return selected_audio_index;
+    if (const int filled = filled_track(AVMEDIA_TYPE_AUDIO); filled >= 0) return filled;
     return first_default >= 0 ? first_default : first_usable >= 0 ? first_usable : first_audio;
+  }
+
+  bool is_realmedia() const { return !strcmp(input_format_context->iformat->name, "rm"); }
+
+  /** RealMedia can name a track for each speed of a connection and hold packets for one of them only. -1 where this does not matter. */
+  int filled_track(AVMediaType type) const {
+    return is_realmedia() ? av_find_best_stream(input_format_context, type, -1, -1, nullptr, 0) : -1;
   }
 
   void init_input() {
@@ -1291,6 +1308,8 @@ public:
         "Could not open input: " + ffmpegErrStr(ret)
       );
     }
+    // it spreads the sound of some seconds over as many seconds of pictures, and all of it is needed for the first of it
+    sound_ahead = is_realmedia();
   }
 
   void destroy_input() {
@@ -1390,10 +1409,12 @@ public:
     // decided the whole file was unplayable, and a cover image is a video stream to lavf as well: picking
     // one makes every seek and every thumbnail read from a single still.
     int fallback = -1;
+    const int filled = filled_track(AVMEDIA_TYPE_VIDEO);
     for (int i = 0; i < number_of_streams; i++) {
       AVStream* in_stream = input_format_context->streams[i];
       AVCodecParameters* in_codecpar = in_stream->codecpar;
       if (in_codecpar->codec_type != AVMEDIA_TYPE_VIDEO) continue;
+      if (filled >= 0 && i != filled) continue;
       if (in_stream->disposition & AV_DISPOSITION_ATTACHED_PIC) continue;
       if (software) {
         if (!avcodec_find_decoder(in_codecpar->codec_id)) continue;
@@ -1913,6 +1934,7 @@ public:
     waiting_audio.clear();
     place = {};
     audio_end = INFINITY;
+    lateness = {};
     unseen_until = 0;
     newest_picture = -INFINITY;
     after_copied_audio = false;
@@ -1999,7 +2021,6 @@ public:
         pkt.reset(av_packet_alloc());
         if (!pkt) throw bad_alloc();
         int ret = read_packet(pkt.get());
-        if (ret == AVERROR(EAGAIN)) continue;
         if (ret == AVERROR_EOF) demux_eof = true;
         if (ret < 0) return ret;
         note_picture(pkt.get());
@@ -2041,6 +2062,14 @@ public:
     return content_seconds(time, input_format_context->streams[pkt->stream_index]->time_base) * 1000;
   }
 
+  /** Some formats, RealMedia among them, take the end of a film that was cut off for an error, and a cancelled read as well. */
+  int read_frame(AVPacket* pkt) {
+    int ret;
+    while ((ret = av_read_frame(input_format_context, pkt)) == AVERROR(EAGAIN));
+    const auto* input = input_format_context->pb;
+    return ret >= 0 || !input->eof_reached ? ret : input->error == AVERROR_EXIT ? AVERROR_EXIT : AVERROR_EOF;
+  }
+
   /**
    * Goes to the last keyframe at or before the target, and leaves it to read_packet() with what has been read behind it. An index leads
    * there. A transport stream has none, and a jump in it lands at any packet, so this starts before the target and looks.
@@ -2056,8 +2085,7 @@ public:
         if (found && (passed || !back)) return 0;
         Packet pkt(av_packet_alloc());
         if (!pkt) throw bad_alloc();
-        const int ret = av_read_frame(input_format_context, pkt.get());
-        if (ret == AVERROR(EAGAIN)) continue;
+        const int ret = read_frame(pkt.get());
         if (ret == AVERROR_EXIT) return ret;
         // the end of the film, or of what can be read of it
         if (ret < 0 && found) return 0;
@@ -2089,7 +2117,7 @@ public:
       if (const int ret = find_sound(); ret < 0) return ret;
     for (;;) {
       if (place.packets.empty()) {
-        if (const int ret = av_read_frame(input_format_context, pkt); ret < 0) return ret;
+        if (const int ret = read_frame(pkt); ret < 0) return ret;
       } else {
         av_packet_move_ref(pkt, place.packets.front().get());
         place.packets.pop_front();
@@ -2122,7 +2150,7 @@ public:
         if (at == place.packets.size()) {
           Packet next(av_packet_alloc());
           if (!next) throw bad_alloc();
-          const int ret = av_read_frame(input_format_context, next.get());
+          const int ret = read_frame(next.get());
           if ((ended = ret == AVERROR_EOF)) break;
           if (ret < 0) return ret;
           place.packets.push_back(std::move(next));
@@ -2152,11 +2180,15 @@ public:
       // as far as the sound is ahead, or those 10 s where none comes
       const double before = min(from, keyframe) - clamp(sound - keyframe, 500.0, 10000.0);
       // only the index of the sound leads to what lies before the first picture, and an empty track has none
-      if (before <= 0 && !avformat_index_get_entries_count(track)) break;
+      if (before <= 0 && !avformat_index_get_entries_count(track) && !is_realmedia()) break;
       if (from == target) place.keyframe = pos;
       place.packets.clear();
       from = before;
-      if (from <= 0) return av_seek_frame(input_format_context, audio_index, offset_in(track->time_base), AVSEEK_FLAG_BACKWARD);
+      // which in a RealMedia film can also lead behind it
+      if (from <= 0) {
+        const int ret = av_seek_frame(input_format_context, audio_index, offset_in(track->time_base), AVSEEK_FLAG_BACKWARD);
+        return is_realmedia() && (ret < 0 || avio_tell(input_format_context->pb) > pos) ? seek_to_start() : ret;
+      }
       const int64_t earlier = offset_in(base) + av_rescale_q(from * 1000, AV_TIME_BASE_Q, base);
       if (const int ret = av_seek_frame(input_format_context, video_stream_index, earlier, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
     }
@@ -2209,7 +2241,7 @@ public:
     }
     if (dropped) {
       while (dropped--) Packet(video_packets.pop());
-      avcodec_flush_buffers(video_decoder_avcc);
+      flush_video_decoder();
       av_frame_unref(video_frame);
       seek_ms = max(seek_ms, packet_ms(queue.front().get()));
       jumped = true;
@@ -2217,6 +2249,27 @@ public:
     // nothing comes after the last picture, which a seek past it would leave out
     if (demux_eof) seek_ms = min(seek_ms, newest_ms);
     return ret == AVERROR_EOF || ret == AVERROR(ENOBUFS) ? 0 : min(ret, 0);
+  }
+
+  /**
+   * Before a jump. These have no flush in FFmpeg: where the next picture says that nothing has changed, they would show what was there
+   * before, and SVQ3 hands that out as a picture of its own.
+   */
+  void flush_video_decoder() {
+    switch (video_decoder_avc->id) {
+      case AV_CODEC_ID_CINEPAK:
+      case AV_CODEC_ID_INDEO2:
+      case AV_CODEC_ID_INDEO3:
+      case AV_CODEC_ID_INDEO4:
+      case AV_CODEC_ID_INDEO5:
+      case AV_CODEC_ID_MSVIDEO1:
+      case AV_CODEC_ID_SVQ3:
+        avcodec_free_context(&video_decoder_avcc);
+        if (!open_video_decoder()) throw runtime_error("Could not open the video decoder again");
+        break;
+      default:
+        avcodec_flush_buffers(video_decoder_avcc);
+    }
   }
 
   void reset_video() {
@@ -2230,7 +2283,7 @@ public:
     next_frame_ms = 0;
     if (video_frame) av_frame_unref(video_frame);
     if (video_decoder_avcc) {
-      avcodec_flush_buffers(video_decoder_avcc);
+      flush_video_decoder();
       // the HEVC decoder keeps the pictures it had ready
       while (video_frame && avcodec_receive_frame(video_decoder_avcc, video_frame) >= 0) av_frame_unref(video_frame);
     }
@@ -2261,11 +2314,12 @@ public:
     }
     layout_context = sws_getCachedContext(layout_context, frame->width, frame->height, format, frame->width, frame->height,
       static_cast<AVPixelFormat>(drawable->format), SWS_BILINEAR, nullptr, nullptr, nullptr);
-    // unless told, swscale takes gray and RGB for full range and writes limited, and turns RGB into the colours of BT.601
+    // unless told, swscale takes gray and RGB for full range and writes limited, and turns RGB into the colours of BT.601. Those of a palette always
     const int full = frame->color_range == AVCOL_RANGE_JPEG;
     const int* matrix = sws_getCoefficients(AVCOL_SPC_BT709);
     if (layout_context) sws_setColorspaceDetails(layout_context, matrix, full, matrix, full, 0, 1 << 16, 1 << 16);
-    if (desc->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL)) frame->colorspace = AVCOL_SPC_BT709;
+    if (desc->flags & AV_PIX_FMT_FLAG_PAL) frame->colorspace = AVCOL_SPC_SMPTE170M;
+    else if (desc->flags & AV_PIX_FMT_FLAG_RGB) frame->colorspace = AVCOL_SPC_BT709;
     if (!layout_context || av_frame_copy_props(drawable, frame) < 0 || av_frame_get_buffer(drawable, 0) < 0 ||
         sws_scale(layout_context, frame->data, frame->linesize, 0, frame->height, drawable->data, drawable->linesize) < 0) {
       av_frame_free(&drawable);
@@ -2518,7 +2572,7 @@ public:
     }
 
     // a previous call left the decoder drained, and this one starts from its own seek regardless
-    avcodec_flush_buffers(video_decoder_avcc);
+    flush_video_decoder();
 
     if (avcodec_send_packet(video_decoder_avcc, packet) < 0) {
       read_data_function = val::undefined();
@@ -2561,7 +2615,8 @@ public:
     if (matrix == AVCOL_SPC_UNSPECIFIED) {
       matrix = frame->width >= 1280 || frame->height > 576 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
     }
-    // An RGB source goes to YUV with the second matrix and back with the first, so both have to be the same.
+    // An RGB source goes to YUV with the second matrix and back with the first, so both have to be the same. A palette goes there with BT.601.
+    if (frame->format == AV_PIX_FMT_PAL8) matrix = AVCOL_SPC_SMPTE170M;
     const int* coefficients = sws_getCoefficients(matrix);
     sws_setColorspaceDetails(
       thumbnail_sws, coefficients, frame->color_range == AVCOL_RANGE_JPEG, coefficients, 1, 0, 1 << 16, 1 << 16
@@ -2935,6 +2990,20 @@ public:
     return min(back, unseen_until) - max(end, unseen_from) > JOIN && unseen_from - end < JOIN && back - unseen_until < FRAGMENT_SECONDS;
   }
 
+  /**
+   * RealMedia says when its sound was heard, and the clock of the sound was often another one: what is called 8000 Hz came at 8018, which
+   * makes it 2.5 s too long after 18 minutes. What it was off throughout 10 s, the resampler makes up for in the next 10.
+   */
+  void keep_in_time(const AVPacket* pkt) {
+    if (!is_realmedia() || audio_end == INFINITY) return;
+    const double late = audio_end - audio_time(pkt);
+    lateness = { min(lateness.least, late), max(lateness.most, late), lateness.seconds + audio_length(pkt) };
+    if (lateness.seconds < 10) return;
+    const double off = clamp(0.0, lateness.least, lateness.most);
+    lateness = {};
+    if (abs(off) > 0.02) swr_set_compensation(audio_resampler, -lround(off * audio_avcc->sample_rate), 10 * audio_avcc->sample_rate);
+  }
+
   void write_audio(bool at_end = false) {
     while (!waiting_audio.empty()) {
       AVStream* out_stream = output_format_context->streams[streams_list[audio_index]];
@@ -2955,6 +3024,7 @@ public:
       waiting_audio.pop_front();
       if (aac_changes(pkt)) convert_copied_audio(pkt, out_stream);
       if (needs_audio_transcoding) {
+        keep_in_time(pkt);
         if (transcode_audio(pkt, out_stream) < 0) printf("ERROR: could not transcode audio\n");
         if (audio_pts_initialized) audio_end = encoded_seconds();
       } else if (!filter_audio_packet(pkt)) {
