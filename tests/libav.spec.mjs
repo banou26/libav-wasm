@@ -1013,6 +1013,20 @@ test.describe('thumbnails', () => {
     expect(new Set(result.shots.map(s => secondFromRed(s.r))).size).toBe(times.length)
   })
 
+  for (const name of ['reordered.mp4', 'reordered-fragments.mp4', 'reordered-negative.mp4']) {
+    test(`each place in the list of keyframes gives its own (${name})`, async ({ page }) => {
+      await open(page)
+      const { shots } = await page.evaluate((name) => window.harness.thumbnails(name), name)
+      expect(shots.map(({ t, r }) => [t.toFixed(1), secondFromRed(r)])).toEqual([0, 2, 4, 6, 8].map((second) => [second.toFixed(1), second]))
+    })
+  }
+
+  test('the list of keyframes has none that a trimmed film hides', async ({ page }) => {
+    await open(page)
+    const { shots } = await page.evaluate(() => window.harness.thumbnails('trimmed-index.mp4'))
+    expect(shots.map(({ r }) => secondFromRed(r))).toEqual([10])
+  })
+
   // hevc is never offered with prefer-software, so WebCodecs would hand back a hardware decoder that
   // returns the first frame of the file for every timestamp. libav decodes it correctly instead.
   test('hevc keyframes are distinct and correct', async ({ page }) => {

@@ -529,6 +529,7 @@ window.harness = {
     }
   },
 
+  /** `times` are those of all keyframes in the list if left out. */
   async thumbnails(name, times, { workerUrl, viaRemuxer = false, row } = {}) {
     const { length, read } = await sourceFor(name)
     const make = viaRemuxer ? makeRemuxer : makeThumbnailer
@@ -536,7 +537,7 @@ window.harness = {
     try {
       const meta = await instance.init()
       const shots = []
-      for (const t of times) {
+      for (const t of times ?? meta.indexes.map(({ timestamp }) => timestamp)) {
         try {
           const png = await instance.readKeyframe(t)
           shots.push({ t, bytes: png.byteLength, ...(await centrePixel(png, row)) })

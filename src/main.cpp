@@ -1416,6 +1416,35 @@ public:
     return (timestamp - offset_in(time_base)) * av_q2d(time_base);
   }
 
+  /**
+   * How much later than its index says an mp4 shows a picture, in the time base of the track. That index has the times pictures are decoded
+   * at, and FFmpeg seeks by the times they are shown at. It has moved the index so that the first picture to be seen is there at the start.
+   */
+  int64_t index_delay(AVStream* stream) {
+    if (strncmp(input_format_context->iformat->name, "mov,", 4) != 0 || stream->start_time == AV_NOPTS_VALUE) return 0;
+    for (int i = 0; i < avformat_index_get_entries_count(stream); i++) {
+      const AVIndexEntry* entry = avformat_index_get_entry(stream, i);
+      if (!(entry->flags & AVINDEX_DISCARD_FRAME)) return max<int64_t>(0, stream->start_time - entry->timestamp);
+    }
+    return 0;
+  }
+
+  /** Without the ones that a trimmed film hides. */
+  std::vector<Index> list_keyframes(AVStream* stream) {
+    std::vector<Index> keyframes;
+    const int64_t delay = index_delay(stream);
+    for (int i = 0; i < avformat_index_get_entries_count(stream); i++) {
+      const AVIndexEntry* entry = avformat_index_get_entry(stream, i);
+      if (!(entry->flags & AVINDEX_KEYFRAME) || entry->flags & AVINDEX_DISCARD_FRAME) continue;
+      Index index;
+      index.index = i;
+      index.pos = entry->pos;
+      index.timestamp = content_seconds(entry->timestamp + delay, stream->time_base);
+      keyframes.push_back(index);
+    }
+    return keyframes;
+  }
+
   std::string parse_video_mime_type(AVStream* in_stream) {
     AVCodecParameters* in_codecpar = in_stream->codecpar;
     switch (in_codecpar->codec_id) {
@@ -1834,11 +1863,15 @@ public:
     // the caller counts from the start of the content, the input counts from its own clock, and
     // offset_in is the difference. Without it a file whose clock starts at 600s answers every seek with
     // the beginning of the file, since every target asked for is far behind where the content begins.
-    int64_t seek_target = offset_in(video_stream->time_base) + av_rescale_q(
-      timestamp * AV_TIME_BASE,
-      AV_TIME_BASE_Q,
-      video_stream->time_base
-    );
+    int64_t seek_target = offset_in(video_stream->time_base) + llrint(timestamp / av_q2d(video_stream->time_base));
+    // In an mp4 the last picture before the next keyframe. FFmpeg takes the delay off the target: not at all in a film of fragments,
+    // and twice where pictures are stored with negative offsets. And for a target within the open group behind a keyframe it goes
+    // to the keyframe before.
+    if (const int64_t delay = index_delay(video_stream)) {
+      const int next = av_index_search_timestamp(video_stream, seek_target - delay + 1, 0);
+      const int last = (next < 0 ? avformat_index_get_entries_count(video_stream) : next) - 1;
+      if (last >= 0) seek_target = max(seek_target, avformat_index_get_entry(video_stream, last)->timestamp);
+    }
 
     if ((timestamp <= 0 ? seek_to_start() : av_seek_frame(input_format_context, video_stream_index, seek_target, AVSEEK_FLAG_BACKWARD)) < 0) {
       return false;
@@ -1874,7 +1907,7 @@ public:
 
       if (is_keyframe) {
         pos = packet->pos;
-        pts = content_seconds(packet->pts, in_stream->time_base);
+        pts = content_seconds(packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts, in_stream->time_base);
         duration = packet->duration * av_q2d(in_stream->time_base);
         break;
       } else {
@@ -2392,17 +2425,7 @@ public:
     seek_to_start();
 
     AVStream* in_stream = input_format_context->streams[video_stream_index];
-    int nb_entries = avformat_index_get_entries_count(in_stream);
-    for (int i = 0; i < nb_entries; i++) {
-      const AVIndexEntry* entry = avformat_index_get_entry(in_stream, i);
-      if (entry->flags & AVINDEX_KEYFRAME) {
-        Index index;
-        index.index = i;
-        index.pos = entry->pos;
-        index.timestamp = content_seconds(entry->timestamp, in_stream->time_base);
-        result.indexes.push_back(index);
-      }
-    }
+    result.indexes = list_keyframes(in_stream);
 
     AVCodecParameters* in_codecpar = in_stream->codecpar;
     if (in_codecpar->extradata && in_codecpar->extradata_size > 0) {
@@ -2517,17 +2540,7 @@ public:
 
     AVStream* in_stream = input_format_context->streams[video_stream_index];
     AVCodecParameters* in_codecpar = in_stream->codecpar;
-    int nb_entries = avformat_index_get_entries_count(in_stream);
-    for (int i = 0; i < nb_entries; i++) {
-      const AVIndexEntry* entry = avformat_index_get_entry(in_stream, i);
-      if (entry->flags & AVINDEX_KEYFRAME) {
-        Index index;
-        index.index = i;
-        index.pos = entry->pos;
-        index.timestamp = content_seconds(entry->timestamp, in_stream->time_base);
-        result.indexes.push_back(index);
-      }
-    }
+    result.indexes = list_keyframes(in_stream);
 
     if (in_codecpar->extradata && in_codecpar->extradata_size > 0) {
       result.video_extradata.assign(

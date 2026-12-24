@@ -403,6 +403,13 @@ export const FIXTURES = [
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', ...options],
   })),
+  ...[['reordered.mp4'], ['reordered-fragments.mp4', '-movflags', '+frag_keyframe+empty_moov'], ['reordered-negative.mp4', '-movflags', '+negative_cts_offsets']].map(([name, ...options]) => ({
+    name,
+    why: 'its index says when pictures are decoded, and a seek goes by when they are shown, 0.2 s later',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', ...options],
+  })),
   ...[['hole-aac.mkv', 'aac'], ['hole-mp3.mkv', 'libmp3lame'], ['hole-opus.mp4', 'libopus']].map(([name, encoder]) => ({
     name,
     why: 'the sound from 4 to 6 s is missing, as after a bad reception, and what comes after it came 2 s early',
