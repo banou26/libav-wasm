@@ -426,6 +426,8 @@ public:
   double frag_pts = 0;
   int64_t frag_pos = 0;
   double frag_seconds = 0;
+  /** How much of that nobody sees: pictures that are stored for seconds longer than they are shown. */
+  double frag_unseen = 0;
   int64_t frag_max_pts = AV_NOPTS_VALUE;
   struct PendingVideo {
     AVPacket* packet = nullptr;
@@ -2908,7 +2910,7 @@ public:
     drop_cut_video();
   }
 
-  int flush_pending_video(int64_t next_dts) {
+  int flush_pending_video(int64_t next_dts, double next_pts = NAN) {
     if (!pending_video.packet) return 0;
     set_lookahead_duration(pending_video.packet, next_dts);
     const double saved_pts = pending_video.pts;
@@ -2925,6 +2927,7 @@ public:
       frag_pts = saved_pts;
       frag_pos = saved_pos;
       frag_seconds = 0;
+      frag_unseen = 0;
       frag_max_pts = AV_NOPTS_VALUE;
     }
     const double step_seconds =
@@ -2932,6 +2935,7 @@ public:
         ? pkt_duration * av_q2d(saved_time_base)
         : saved_seconds;
     frag_seconds += step_seconds;
+    if (step_seconds - abs(next_pts - saved_pts) > JOIN) frag_unseen += step_seconds;
     if (pkt_pts != AV_NOPTS_VALUE && (frag_max_pts == AV_NOPTS_VALUE || pkt_pts > frag_max_pts)) {
       frag_max_pts = pkt_pts;
     }
@@ -3134,13 +3138,13 @@ public:
        * Two reasons to close. A keyframe, which is what frag_keyframe did and what playback wants,
        * and length, which is shorter after a seek or the start. See SEEK_FRAGMENT_WINDOW.
        */
-      int ret = flush_pending_video(vpkt->dts);
+      const double packet_pts_seconds = vpkt->pts * av_q2d(out_time_base);
+      int ret = flush_pending_video(vpkt->dts, packet_pts_seconds);
       if (ret < 0) {
         // Pending was rejected and freed; keep the incoming packet so one muxer error cannot drop two frames.
         printf("Error writing frame: %s\n", ffmpegErrStr(ret).c_str());
       }
 
-      const double packet_pts_seconds = vpkt->pts * av_q2d(out_time_base);
       const double longest =
         packet_pts_seconds < cut_on_length_until ? FRAGMENT_SECONDS : LONGEST_FRAGMENT_SECONDS;
       /*
@@ -3152,13 +3156,18 @@ public:
        * dts duration instead of the container's truncated packet->duration, and draining the
        * interleave queue before flushing keeps trailing frames out of the next fragment when audio
        * lags video.
+       *
+       * FFmpeg takes the times at which the pictures of a Matroska film are stored from the ones before. So
+       * behind a stretch without a picture the first or the second one is stored for as long as it, and that
+       * does not count: cut right there, the fragment lacks the sound that comes back with the pictures, and
+       * the last picture in it is said to last into what follows.
        */
       const bool past_reorder =
         frag_max_pts == AV_NOPTS_VALUE ||
         (vpkt->pts != AV_NOPTS_VALUE && vpkt->pts > frag_max_pts);
       const bool close_now =
         frag_open && frag_seconds > 0 &&
-        (is_keyframe || (frag_seconds >= longest && past_reorder));
+        (is_keyframe || (frag_seconds - frag_unseen >= longest && past_reorder));
 
       if (close_now) {
         closed_pts = frag_pts;

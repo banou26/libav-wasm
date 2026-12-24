@@ -859,7 +859,7 @@ for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mp4']) {
 const gapsIn = (times) => times.slice(1).map((time, i) => [times[i], time]).filter(([before, after]) => after - before > 0.1)
 
 // passed through, and converted
-for (const [name, end, back] of [['joined-aac.mkv', 3.5, 14.5], ['joined-mp3.mkv', 4, 704]]) {
+for (const [name, end, back] of [['joined-aac.mkv', 3.5, 14.5], ['joined-bframes.mkv', 3.5, 14.5], ['joined-mp3.mkv', 4, 704]]) {
   test(`the gap between two recordings in one file stays empty (${name})`, async ({ page }) => {
     await open(page)
     const { audio, videoFragments, audioFragments } = await page.evaluate((name) => window.harness.timeline(name, { reads: 100 }), name)
@@ -867,6 +867,7 @@ for (const [name, end, back] of [['joined-aac.mkv', 3.5, 14.5], ['joined-mp3.mkv
     // a player knows it by a packet of each track that lasts into it, in one piece or in two in a row
     const behind = videoFragments.findIndex(([first]) => first > 13)
     expect(audioFragments[behind][0], 'the last sound before the gap').toBeLessThan(end)
+    expect(audioFragments[behind].at(-1), 'the sound behind it').toBeGreaterThan(back)
   })
 }
 

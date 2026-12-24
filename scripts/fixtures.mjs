@@ -462,12 +462,13 @@ export const FIXTURES = [
   ...[
     ['joined-aac.mkv', 14.5, 'two recordings in one file: no picture from 4 to 14 s, and no sound from a little before to a little after'],
     ['joined-late.mkv', 17, 'the same, but the sound of the second one starts 3 s after its picture'],
-  ].map(([name, back, why]) => ({
+    ['joined-bframes.mkv', 14.5, 'the same with pictures out of order: FFmpeg says that the first one behind the gap is stored before it', '-bf', '1', '-force_key_frames', '4,14'],
+  ].map(([name, back, why, ...order]) => ({
     name,
     why,
     seconds: 20,
     inputs: inputs(),
-    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-bsf:v', "noise=drop='between(pts*tb,4,13.99)'",
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', ...order, '-pix_fmt', 'yuv420p', '-bsf:v', "noise=drop='between(pts*tb,4,13.99)'",
       '-c:a', 'aac', '-bsf:a', `noise=drop='between(pts*tb,3.5,${back})'`],
   })),
   {
