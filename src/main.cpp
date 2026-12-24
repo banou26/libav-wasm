@@ -1996,7 +1996,8 @@ public:
   /** Old formats have layouts that the caller gets no picture in, such as the 4:1:1 of a camcorder's tape. It gets the closest one. */
   void make_drawable(AVFrame* frame) {
     const auto format = static_cast<AVPixelFormat>(frame->format);
-    if (is_drawable(av_pix_fmt_desc_get(format))) return;
+    const auto* desc = av_pix_fmt_desc_get(format);
+    if (is_drawable(desc)) return;
     static constexpr AVPixelFormat LAYOUTS[] = {
       AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV422P, AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV420P10, AV_PIX_FMT_YUV422P10, AV_PIX_FMT_YUV444P10, AV_PIX_FMT_NONE,
     };
@@ -2010,6 +2011,11 @@ public:
     }
     layout_context = sws_getCachedContext(layout_context, frame->width, frame->height, format, frame->width, frame->height,
       static_cast<AVPixelFormat>(drawable->format), SWS_BILINEAR, nullptr, nullptr, nullptr);
+    // unless told, swscale takes gray and RGB for full range and writes limited, and turns RGB into the colours of BT.601
+    const int full = frame->color_range == AVCOL_RANGE_JPEG;
+    const int* matrix = sws_getCoefficients(AVCOL_SPC_BT709);
+    if (layout_context) sws_setColorspaceDetails(layout_context, matrix, full, matrix, full, 0, 1 << 16, 1 << 16);
+    if (desc->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL)) frame->colorspace = AVCOL_SPC_BT709;
     if (!layout_context || av_frame_copy_props(drawable, frame) < 0 || av_frame_get_buffer(drawable, 0) < 0 ||
         sws_scale(layout_context, frame->data, frame->linesize, 0, frame->height, drawable->data, drawable->linesize) < 0) {
       av_frame_free(&drawable);

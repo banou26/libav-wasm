@@ -660,6 +660,14 @@ export const FIXTURES = [
     args: ['-filter:v', 'geq=r=200:g=40:b=40,format=bgr24', '-c:v', 'rawvideo', '-pix_fmt', 'bgr24', '-c:a', 'aac'],
   },
   {
+    name: 'rgb.mkv',
+    why: 'what a screen recorder writes without loss: RGB in full range, which nothing can draw as it is',
+    seconds: 1,
+    inputs: inputs('64x64'),
+    maps: ['-map', '0:v'],
+    args: ['-filter:v', 'geq=r=200:g=40:b=40,format=bgr24', '-c:v', 'libx264rgb', '-qp', '0', '-color_range', 'pc', '-colorspace', 'rgb'],
+  },
+  {
     name: 'vp9-opus.webm',
     why: 'vp9 stores its level nowhere, so it is derived from the picture size and rate',
     seconds: 20,

@@ -147,6 +147,19 @@ test('a thumbnail probe identifies MPEG-4 Part 2 without opening a muxer', async
   expect(result).toMatchObject({ videoMimeType: '', videoInfo: { codec: 'mpeg4', width: 320, height: 240 } })
 })
 
+test('a film in RGB keeps its colours in the layout that its pictures come in', async ({ page }) => {
+  const picture = await page.evaluate(async () => {
+    const film = await window.harness.software('rgb.mkv')
+    try {
+      await film.init()
+      const { frames: [{ chromaSubsampling, colorRange, colorMatrix, y, u, v }] } = await film.readVideo({ maxFrames: 1 })
+      return { chromaSubsampling, colorRange, colorMatrix, y: y[0], u: u[0], v: v[0] }
+    } finally { await film.destroy() }
+  })
+  // BT.709 for a red of 200, a green of 40 and a blue of 40
+  expect(picture).toEqual({ chromaSubsampling: '444', colorRange: 'full', colorMatrix: 'bt709', y: 74, u: 110, v: 208 })
+})
+
 test('a picture has none of the columns that the film cuts off at its left', async ({ page }) => {
   const picture = await page.evaluate(async () => {
     const film = await window.harness.software('hi10-cut.mkv')
