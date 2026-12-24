@@ -694,6 +694,13 @@ test.describe('seeking', { tag: '@both' }, () => {
     })
   }
 
+  test('a slide show whose sound lies before all of its pictures is heard from its start, also after a jump', async ({ page }) => {
+    await open(page)
+    expect(await page.evaluate(() => window.harness.heard('slides.mkv'))).toEqual({ seconds: expect.closeTo(40, 0), silence: [] })
+    const { audio, video } = await page.evaluate(() => window.harness.timeline('slides.mkv', { target: 30, reads: 0 }))
+    expect([audio[0], video[0]]).toEqual([expect.closeTo(0, 1), 0])
+  })
+
   // the one is silent for a while, and the other begins with a second of pictures that nobody sees and that has no sound
   for (const [name, place] of [['long-hole.mkv', 30], ['unseen-start.mp4', 0]]) {
     test(`a film whose sound is only missing is not read again from before a place (${name})`, async ({ page }) => {

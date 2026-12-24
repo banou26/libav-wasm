@@ -872,6 +872,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-x264-params', 'sync-lookahead=250:threads=2', '-c:a', 'flac'],
   },
   {
+    name: 'slides.mkv',
+    why: 'pictures 4 s apart, fewer than the encoder keeps to itself, so all of the sound lies before the first of them',
+    seconds: 40,
+    inputs: inputs(undefined, '1/4'),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-x264-params', 'rc-lookahead=60', '-c:a', 'aac', '-max_interleave_delta', '1'],
+  },
+  {
     name: 'early-sound.mp4',
     why: 'the same with 8 s in an mp4, whose tracks FFmpeg reads side by side, however far apart they lie in the file',
     seconds: 20,

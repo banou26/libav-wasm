@@ -2064,15 +2064,21 @@ public:
    */
   int find_sound() {
     const auto base = input_format_context->streams[video_stream_index]->time_base;
+    const auto* track = input_format_context->streams[audio_index];
     const double target = heard_from * 1000;
     for (double from = target; from > target - 30000;) {
       double keyframe = INFINITY, picture = -INFINITY, sound = INFINITY;
       int64_t pos = -1;
-      // no further than read() goes in any case
-      while (picture == -INFINITY || (pos >= 0 && sound == INFINITY && picture < keyframe + FRAGMENT_SECONDS * 1000)) {
+      int pictures = 0;
+      bool ended = false;
+      // no further than read() goes in any case, but at 5 pictures a second or fewer up to as many as an encoder keeps to itself
+      while (picture == -INFINITY || (pos >= 0 && sound == INFINITY &&
+             (picture < keyframe + FRAGMENT_SECONDS * 1000 || (pictures < 60 && picture - keyframe >= (pictures - 1) * 200)))) {
         Packet pkt(av_packet_alloc());
         if (!pkt) throw bad_alloc();
-        if (const int ret = av_read_frame(input_format_context, pkt.get()); ret < 0) return ret == AVERROR_EOF ? 0 : ret;
+        const int ret = av_read_frame(input_format_context, pkt.get());
+        if ((ended = ret == AVERROR_EOF)) break;
+        if (ret < 0) return ret;
         const double time = packet_ms(pkt.get());
         if (pkt->stream_index == audio_index) sound = min(sound, time);
         if (pkt->stream_index == video_stream_index) {
@@ -2081,6 +2087,7 @@ public:
             pos = pkt->pos;
           }
           picture = max(picture, time);
+          ++pictures;
         }
         place.packets.push_back(std::move(pkt));
       }
@@ -2089,6 +2096,9 @@ public:
       // it is here, or there is no keyframe to begin with, or it has ended
       if (sound < place.sound_from + 500 || pos < 0 || (sound == INFINITY && from < target)) break;
       sound_ahead |= sound < INFINITY && sound > picture + 500;
+      // all of it, where the encoder kept every picture of a slide show to itself. FFmpeg has met the first of it on the way to them
+      sound_ahead |= keyframe < 500 && (sound < INFINITY || ended) && track->start_time != AV_NOPTS_VALUE
+        && content_seconds(track->start_time, track->time_base) < sound / 1000 - 0.5;
       if (!sound_ahead) break;
 
       if (from == target) place.keyframe = pos;
@@ -2096,8 +2106,7 @@ public:
       // as far as the sound is ahead, or those 10 s where none comes
       from = min(from, keyframe) - clamp(sound - keyframe, 500.0, 10000.0);
       // only the index of the sound leads to what lies before the first picture
-      if (from <= 0) return av_seek_frame(input_format_context, audio_index,
-        offset_in(input_format_context->streams[audio_index]->time_base), AVSEEK_FLAG_BACKWARD);
+      if (from <= 0) return av_seek_frame(input_format_context, audio_index, offset_in(track->time_base), AVSEEK_FLAG_BACKWARD);
       const int64_t earlier = offset_in(base) + av_rescale_q(from * 1000, AV_TIME_BASE_Q, base);
       if (const int ret = av_seek_frame(input_format_context, video_stream_index, earlier, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
     }
