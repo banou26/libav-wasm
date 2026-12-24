@@ -594,6 +594,15 @@ export const FIXTURES = [
     maps: ['-map', '0'],
     args: ['-c', 'copy', '-movflags', '+frag_keyframe+empty_moov+delay_moov'],
   },
+  ...['mp4', 'avi'].map((container) => ({
+    name: `cut-start.${container}`,
+    why: 'cut between two keyframes without encoding: the first 1.5 s have no picture, and FFmpeg refused to go there',
+    seconds: 10,
+    inputs: ['-ss', '0.5', '-i', join(FIXTURE_DIR, 'h264-aac.mkv')],
+    maps: ['-map', '0'],
+    // with the times as they are, FFmpeg 6 begins it at 21 ms, and then a place before its first picture is no problem
+    args: ['-c', 'copy', '-copyinkf', '-copypriorss', '0', '-bsf:v', `${container === 'avi' ? 'h264_mp4toannexb,' : ''}setts=ts=TS-STARTPTS`],
+  })),
   {
     name: 'trimmed-index.mp4',
     why: 'the same with an index, where FFmpeg marks the hidden pictures itself, cut at the last one before a keyframe: two of them are stored behind it',

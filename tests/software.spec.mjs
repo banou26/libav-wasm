@@ -581,6 +581,12 @@ test('a film begins with its first picture, also after a jump and where others a
   expect(first).toEqual([0, 0, 0, 0, 0, 0])
 })
 
+test('a film that begins without a keyframe shows its first keyframe at the time it has', async ({ page }) => {
+  const first = await page.evaluate(() => Promise.all(['cut-start.mp4', 'cut-start.avi'].flatMap(name => [undefined, 0, 1].map(async seek =>
+    (await window.harness.follow(name, { seek, first: true })).pictures[0].ptsMs))))
+  expect(first).toEqual(Array(6).fill(1_500))
+})
+
 test('a film that was trimmed without encoding begins where it was cut', async ({ page }) => {
   const [whole, trimmed] = await page.evaluate(() => Promise.all(['h264-bframes-aac.mkv', 'trimmed.mp4'].map(async name =>
     (await window.harness.follow(name, {})).pictures)))

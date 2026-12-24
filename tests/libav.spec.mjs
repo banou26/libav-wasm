@@ -693,6 +693,17 @@ test.describe('seeking', { tag: '@both' }, () => {
     expect(offsets).toEqual(offsets.toSorted((a, b) => a - b))
   })
 
+  for (const name of ['cut-start.mp4', 'cut-start.avi']) {
+    test(`a film that begins without a keyframe begins at its beginning (${name})`, async ({ page }) => {
+      await open(page)
+      for (const target of [undefined, 0, 1]) {
+        const { audio, video } = await page.evaluate(([name, options]) => window.harness.timeline(name, options), [name, { target }])
+        expect(audio[0], `the sound after a jump to ${target}`).toBeCloseTo(0, 1)
+        expect(video[0], `the picture after a jump to ${target}`).toBeCloseTo(0, 2)
+      }
+    })
+  }
+
   // FFmpeg ends the module when it probes such a stream again, or one with HDR values in the container, so a jump must not do that
   test('a film that says how far to turn it can be sought', async ({ page }) => {
     await open(page)
