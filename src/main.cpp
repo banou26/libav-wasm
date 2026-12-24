@@ -21,6 +21,7 @@ extern "C" {
   #include <libavutil/opt.h>
   #include <libavutil/pixdesc.h>
   #include <libavutil/audio_fifo.h>
+  #include <libavutil/intreadwrite.h>
   #include <libswresample/swresample.h>
 }
 
@@ -1615,6 +1616,10 @@ public:
       // recognise rather than substituting its own: AVI's 'H264' tag made every avi file fail with
       // "Could not find tag for codec h264 in stream #0". Zero asks movenc to pick the mp4 tag itself.
       out_stream->codecpar->codec_tag = 0;
+
+      // Chrome refuses Opus whose header names another rate than 48 kHz for what it was made of, such as a CD
+      if (in_codecpar->codec_id == AV_CODEC_ID_OPUS && in_codecpar->extradata_size >= 16)
+        AV_WL32(out_stream->codecpar->extradata + 12, 48000);
 
       if (i == video_stream_index) {
         // movenc takes the track header's from the stream and the sample entry's from its parameters

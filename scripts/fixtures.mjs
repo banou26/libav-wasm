@@ -939,6 +939,7 @@ export const FIXTURES = [
     ['song.aiff', 'raw samples, which FFmpeg finds by counting', 'pcm_s16be'],
     ['song.wav', 'ffmpeg writes a wrong byte rate for G.722, and FFmpeg finds a place in WAV by it', 'g722', '-ar', '16000'],
     ['song.mka', 'Opus begins 7 ms before 0 in Matroska, and a jump to 0 lost its first packet', 'libopus'],
+    ['song.opus', 'its header says that it was made from 24 kHz, and Chrome refuses anything but 48 kHz there', 'libopus', '-ar', '24000'],
     ['song.thd', 'raw TrueHD does not say how long it is', 'truehd', '-strict', '-2'],
     ['radio.ts', 'the clock of a radio recording starts at 600 s', 'aac', '-output_ts_offset', '600'],
   ].map(([name, why, encoder, ...options]) => ({

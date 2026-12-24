@@ -1009,7 +1009,7 @@ test.describe('a song', () => {
 
   // each stands for the formats that FFmpeg reads as it reads this one, as scripts/fixtures.mjs says
   for (const [name, { length = 12, first = 0, delay } = {}] of [
-    ['song.m4a'], ['song.flac'], ['song.mp3'], ['song.wv'], ['song.tta'], ['song.ac3'], ['song.aiff'], ['song.wav'], ['song.mka'], ['voice-message.mka'],
+    ['song.m4a'], ['song.flac'], ['song.mp3'], ['song.wv'], ['song.tta'], ['song.ac3'], ['song.aiff'], ['song.wav'], ['song.mka'], ['song.opus'], ['voice-message.mka'],
     ['song.thd', { length: 0 }], ['song.shn', { length: 0 }],
     // an encoder puts something in front of the sound, and these have no place to say so. The last two lose their first beep by it
     ['radio.ts', { delay: 21 }], ['song.ra', { delay: 20, first: 1 }], ['song.wma', { delay: 43, first: 1 }],
