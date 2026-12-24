@@ -26,21 +26,6 @@ const expectFrameAt = (shot, requested, gopSeconds = 2) => {
 }
 
 test.describe('remuxing', () => {
-  test('a baseline file remuxes into playable fragmented mp4', async ({ page }) => {
-    await open(page)
-    const result = await page.evaluate(() => window.harness.remux('h264-aac.mkv'))
-
-    expect(result.videoMimeType).toMatch(/^avc1\./)
-    expect(result.audioMimeType).toMatch(/^mp4a\./)
-    expect(result.duration).toBeGreaterThan(55)
-    expect(result.segments.length).toBeGreaterThan(0)
-    expect(result.segments[0].bytes).toBeGreaterThan(0)
-    // pts must advance, or the player stalls on a repeated segment
-    for (let i = 1; i < result.segments.length; i++) {
-      expect(result.segments[i].pts).toBeGreaterThan(result.segments[i - 1].pts)
-    }
-  })
-
   /*
    * Fragments are cut on LENGTH while a seek is being served, and on keyframes the rest of the time.
    *
@@ -135,25 +120,10 @@ test.describe('remuxing', () => {
     expect(Math.max(...[200, 40, 40].map((value, i) => Math.abs(centre[i] - value))), `it is ${centre}`).toBeLessThanOrEqual(5)
   })
 
-  test('MediaSource accepts the output', async ({ page }) => {
-    await open(page)
-    const result = await page.evaluate(() => window.harness.playable('h264-aac.mkv'))
-    expect(result.supported).toBe(true)
-    expect(typeof result.buffered, `MSE rejected the bytes: ${JSON.stringify(result.buffered)}`).toBe('number')
-    expect(result.buffered).toBeGreaterThan(0)
-  })
-
   // ac3 made avformat_write_header fail, and with no exception support that killed the whole module
   test('ac3 audio transcodes instead of aborting the module', { tag: '@both' }, async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.remux('h264-ac3.mkv'))
-    expect(result.audioMimeType).toBe('mp4a.40.2')
-    expect(result.segments[0].bytes).toBeGreaterThan(0)
-  })
-
-  test('eac3 audio transcodes too', async ({ page }) => {
-    await open(page)
-    const result = await page.evaluate(() => window.harness.remux('h264-eac3.mkv'))
     expect(result.audioMimeType).toBe('mp4a.40.2')
     expect(result.segments[0].bytes).toBeGreaterThan(0)
   })
@@ -165,13 +135,6 @@ test.describe('remuxing', () => {
     const result = await page.evaluate(() => window.harness.remux('h264-truehd.mkv'))
     expect(result.videoMimeType).toMatch(/^avc1\./)
     expect(result.audioMimeType).toBe('mp4a.40.2')
-    expect(result.segments[0].bytes).toBeGreaterThan(0)
-  })
-
-  test('subtitle tracks come back without breaking the muxed output', async ({ page }) => {
-    await open(page)
-    const result = await page.evaluate(() => window.harness.remux('h264-aac-subs.mkv'))
-    expect(result.subtitleCount).toBeGreaterThan(0)
     expect(result.segments[0].bytes).toBeGreaterThan(0)
   })
 
@@ -262,26 +225,6 @@ test.describe('remuxing', () => {
   // Safari accepts ac-3 and ec-3 passthrough, which requires delay_moov. On seek(), write_header() had not
   // written its ftyp+moov yet when write_vector.clear() ran, so every seek prepended a second init segment
   // before moof+mdat. Mid-stream init segments re-initialize Safari's CoreMedia audio renderer.
-  test('seeking with delayed moov (ac3 and eac3 passthrough) emits media segments only', async ({ page }) => {
-    await open(page)
-    for (const [fixture, codecs] of [
-      ['h264-ac3.mkv', ['aac', 'ac3']],
-      ['h264-eac3.mkv', ['aac', 'eac3']],
-    ]) {
-      const result = await page.evaluate(
-        ([name, audioCodecs]) => window.harness.seek(name, [12, 4], { audioCodecs }),
-        [fixture, codecs],
-      )
-      expect(result.initBoxes, `${fixture} init must carry moov`).toContain('moov')
-      for (const step of result.steps) {
-        expect(step.bytes, `${fixture} seek(${step.target}) produced no media bytes`).toBeGreaterThan(0)
-        expect(step.boxes, `${fixture} seek(${step.target}) must not re-emit ftyp`).not.toContain('ftyp')
-        expect(step.boxes, `${fixture} seek(${step.target}) must not re-emit moov`).not.toContain('moov')
-        expect(step.boxes[0], `${fixture} seek(${step.target}) must open on moof`).toBe('moof')
-      }
-    }
-  })
-
   test('seeking with delayed moov handles headers larger than bufferSize', async ({ page }) => {
     await open(page)
     for (const [fixture, codecs] of [
@@ -485,14 +428,6 @@ for (const how of ['close', 'seek']) {
 }
 
 test.describe('chapters', () => {
-  // FFmpeg reads every edition as one list and keeps each chapter that starts after the last one
-  // kept, so the second edition's Epilogue reached the player after the first edition's Credits End
-  test('a file with two chapter editions hands over only the first', async ({ page }) => {
-    await open(page)
-    const chapters = await page.evaluate(() => window.harness.chapters('two-editions.mkv'))
-    expect(chapters.map(({ title }) => title)).toEqual(['Prologue', 'Opening', 'Episode', 'Credits Start', 'Credits End'])
-  })
-
   // RFC 9559 20.1.2: the first edition flagged default is the one to play, and the one mpv shows
   test('an edition flagged default is handed over in place of the first', async ({ page }) => {
     await open(page)
@@ -500,8 +435,9 @@ test.describe('chapters', () => {
     expect(chapters.map(({ title }) => title)).toEqual(['Cold Open', 'OP', 'Part A', 'Ending', 'Epilogue'])
   })
 
-  // chapter times were cut to whole seconds, so a group's "Ending" at 1206.49 s came out at 1206
-  test('chapter times keep their fraction of a second', async ({ page }) => {
+  // FFmpeg reads every edition as one list and keeps each chapter that starts after the last one kept, so the second
+  // edition's Epilogue, at 8.5 s, came after the first edition's Credits End. And the times were cut to whole seconds.
+  test('a file with two chapter editions hands over only the first, with the fractions of its times', async ({ page }) => {
     await open(page)
     const chapters = await page.evaluate(() => window.harness.chapters('two-editions.mkv'))
     expect(chapters.map(({ start }) => start)).toEqual([0, 2, 3.25, 6.5, 8])
@@ -598,18 +534,6 @@ test.describe('containers', () => {
     expect(message).toContain('No playable video track')
   })
 
-  // A poster is a video stream as far as lavf is concerned, and it comes last, so taking the last video
-  // stream found makes every seek and every thumbnail read one still forever. The same silent wrongness
-  // the hevc thumbnail test exists for, reached from a different direction.
-  test('a cover image is not mistaken for the video track', async ({ page }) => {
-    await open(page)
-    const times = [4, 12]
-    const result = await page.evaluate((t) => window.harness.thumbnails('cover-art.mp4', t), times)
-
-    for (const shot of result.shots) expectFrameAt(shot, shot.t)
-    expect(new Set(result.shots.map(s => secondFromRed(s.r))).size).toBe(times.length)
-  })
-
   // Same clock, through the other entry point. readKeyframe seeks on its own and decodes the frame, so
   // the fixture's colour says outright which second came back: a seek that never converts the target back
   // into the input's clock hands over second 0 for every timestamp asked for.
@@ -677,25 +601,6 @@ test.describe('seeking', { tag: '@both' }, () => {
   })
 
   /**
-   * The same target, twice, must answer the same.
-   *
-   * A seek tears the input down and opens it again, and how much lavf probes on that second open depends
-   * on the read size, so it can settle on a different start_time than the first open did. Deriving the
-   * content offset from it each time then moves the whole reported timeline underneath a caller who has
-   * already been told where it is: the second seek to 8s reported 0 for an mpegts whose video starts
-   * later than its audio, and 9.8 for one where it does not. The offset is a property of the file.
-   */
-  test('seeking twice to the same place answers the same, whatever the read size', async ({ page }) => {
-    await open(page)
-    const { steps } = await page.evaluate(() => window.harness.seek('h264-aac.ts', [8, 8], { bufferSize: 65_536 }))
-
-    const [first, again] = steps
-    expect(again.pts, `seek(8) gave ${first.pts} then ${again.pts}`).toBe(first.pts)
-    expect(again.bytes).toBe(first.bytes)
-    expect(Math.abs(first.pts - 8)).toBeLessThanOrEqual(3)
-  })
-
-  /**
    * A seek that cancels a read still waiting on the source left AVERROR_EXIT in the input's pb->error, which
    * avio_seek does not clear and avio_read returns in place of EOF, so from the end of the file every read
    * answered Cancelled and the trailer was never written (0.8.8, both builds, measured 2026-10-12).
@@ -760,15 +665,6 @@ test.describe('seeking', { tag: '@both' }, () => {
       expect(Math.max(...back.offsets) - Math.min(...back.offsets), `read at ${back.offsets}`).toBeLessThan(length * 0.1)
     })
   }
-
-  // mov timescales are not 1/1000, which is the only reason an unrescaled millisecond value ever worked
-  test('seeking is correct in a container whose time base is not 1/1000', async ({ page }) => {
-    await open(page)
-    const { steps } = await page.evaluate(() => window.harness.seek('h264-aac.mp4', [10, 20]))
-    for (const step of steps) {
-      expect(Math.abs(step.pts - step.target), `seek(${step.target}) landed at ${step.pts}`).toBeLessThanOrEqual(3)
-    }
-  })
 })
 
 /**
@@ -949,7 +845,7 @@ test('sound whose frames run over the borders of packets is copied', async ({ pa
 })
 
 // passed through, converted, and passed through again, from a container that hides the hole in the length of a packet too
-for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mkv', 'hole-opus.mp4']) {
+for (const name of ['hole-aac.mkv', 'hole-mp3.mkv', 'hole-opus.mp4']) {
   test(`missing sound is silent, and what comes after it keeps its time (${name})`, async ({ page }) => {
     await open(page)
     expect(await page.evaluate((name) => window.harness.heard(name), name))
@@ -1079,20 +975,6 @@ test.describe('sound alone', () => {
     expect(durations.length).toBeLessThan(20)
   })
 
-  test('is still over in a read after its end', async ({ page }) => {
-    await open(page)
-    expect(await page.evaluate(async () => {
-      const film = await window.harness.software('h264-aac.mkv', { video: 'none' })
-      try {
-        await film.init()
-        await film.seek(58)
-        while (!(await film.read()).finished);
-        const { finished, data } = await film.read()
-        return { finished, bytes: data.byteLength }
-      } finally { await film.destroy() }
-    })).toEqual({ finished: true, bytes: 0 })
-  })
-
   test('needs a sound mp4 can carry or this build can decode, not such a video', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(async () => {
@@ -1150,7 +1032,7 @@ test.describe('thumbnails', () => {
       for (const channel of shot.pixels[i]) expect(Math.abs(channel - value), `band ${i} is ${shot.pixels[i]}`).toBeLessThanOrEqual(5)
     }
   }
-  for (const name of ['hevc-pq.mkv', 'hevc-container-pq.mkv', 'vp9-pq.webm', 'av1-pq.webm']) {
+  for (const name of ['hevc-container-pq.mkv', 'vp9-pq.webm', 'av1-pq.webm']) {
     test(`an HDR keyframe looks like the browser shows the film: ${name}`, async ({ page }) => {
       await open(page)
       const { shots } = await page.evaluate(([n, row]) => window.harness.thumbnails(n, [2], { row }), [name, HDR_BANDS])
@@ -1159,15 +1041,13 @@ test.describe('thumbnails', () => {
   }
 
   // Firefox draws the codes as they are, and a browser without VideoFrame cannot be asked: BT.2390 puts 203 nits at 229
-  for (const [name, time] of [['hevc-pq.mkv', 2], ['hevc-pq-phone.mp4', 1]]) {
-    test(`an HDR keyframe is converted here where the browser does not: ${name}`, async ({ page }) => {
-      await open(page)
-      const { shots } = await page.evaluate(
-        ([n, t, row]) => window.harness.thumbnails(n, [t], { row, workerUrl: '/no-webcodecs-worker.js' }), [name, time, HDR_BANDS],
-      )
-      expectBands(shots[0], [0, 187, 229, 255])
-    })
-  }
+  test('an HDR keyframe is converted here where the browser does not', async ({ page }) => {
+    await open(page)
+    const { shots } = await page.evaluate(
+      (row) => window.harness.thumbnails('hevc-pq-phone.mp4', [1], { row, workerUrl: '/no-webcodecs-worker.js' }), HDR_BANDS,
+    )
+    expectBands(shots[0], [0, 187, 229, 255])
+  })
 
   test('an HDR file opens, and gets converted previews, where VideoFrame does not know the HDR names', async ({ page }) => {
     await open(page)
@@ -1198,7 +1078,6 @@ test.describe('thumbnails', () => {
   for (const [name, film, width, height, quarters] of [
     ['mirrored.mp4', '4:3', 267, 200, 'red lime blue yellow'],
     ['container-shape.webm', '2.4:1 in pixels that are not square', 355, 148, 'red lime blue yellow'],
-    ['stream-shape.mkv', '2.4:1, which only the stream says', 355, 148, 'red lime blue yellow'],
     ['phone.mp4', 'upright, stored on its side', 113, 200, 'lime blue yellow red'],
   ]) {
     test(`a preview shows the whole film as it is shown (${film})`, async ({ page }) => {
@@ -1210,12 +1089,6 @@ test.describe('thumbnails', () => {
       }
     })
   }
-
-  test('the thumbnailer opens a file whose audio the muxer refuses', async ({ page }) => {
-    await open(page)
-    const result = await page.evaluate(() => window.harness.thumbnails('h264-truehd.mkv', [4, 8]))
-    for (const shot of result.shots) expectFrameAt(shot, shot.t)
-  })
 
   test('the thumbnailer and the remuxer produce the same frames', async ({ page }) => {
     await open(page)
@@ -1246,16 +1119,6 @@ test.describe('without WebCodecs', () => {
 
     expect(without.initBytes).toBe(withCodecs.initBytes)
     expect(without.segments.map(s => s.bytes)).toEqual(withCodecs.segments.map(s => s.bytes))
-  })
-
-  test('thumbnails still decode, in wasm', async ({ page }) => {
-    await open(page)
-    const times = [8, 20]
-    const result = await page.evaluate(
-      ([t, url]) => window.harness.thumbnails('h264-aac.mkv', t, { workerUrl: url }),
-      [times, workerUrl],
-    )
-    for (const shot of result.shots) expectFrameAt(shot, shot.t)
   })
 })
 

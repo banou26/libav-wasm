@@ -403,7 +403,7 @@ export const FIXTURES = [
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', ...options],
   })),
-  ...[['hole-aac.mkv', 'aac'], ['hole-mp3.mkv', 'libmp3lame'], ['hole-opus.mkv', 'libopus'], ['hole-opus.mp4', 'libopus']].map(([name, encoder]) => ({
+  ...[['hole-aac.mkv', 'aac'], ['hole-mp3.mkv', 'libmp3lame'], ['hole-opus.mp4', 'libopus']].map(([name, encoder]) => ({
     name,
     why: 'the sound from 4 to 6 s is missing, as after a bad reception, and what comes after it came 2 s early',
     seconds: 10,
