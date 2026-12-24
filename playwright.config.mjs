@@ -35,8 +35,9 @@ const chrome = {
 export default defineConfig({
   testDir: './tests',
   testMatch: '**/*.spec.mjs',
-  fullyParallel: false,
-  workers: 1,
+  globalSetup: './scripts/fixtures.mjs',
+  fullyParallel: true,
+  workers: process.env.CI ? 4 : 2,
   timeout: 120_000,
   reporter: process.env.CI ? 'list' : [['list'], ['html', { open: 'never' }]],
   use: {

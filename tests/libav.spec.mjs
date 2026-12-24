@@ -8,13 +8,7 @@ import { promisify } from 'node:util'
 
 import { expect, test } from '@playwright/test'
 
-import { ATTACHMENT, ensureFixtures, FIXTURE_DIR, localFixtures, secondFromRed } from '../scripts/fixtures.mjs'
-
-const LARGE = process.env.LIBAV_LARGE_FIXTURE === '1'
-
-test.beforeAll(async () => {
-  await ensureFixtures({ large: LARGE })
-})
+import { ATTACHMENT, FIXTURE_DIR, LARGE, localFixtures, secondFromRed } from '../scripts/fixtures.mjs'
 
 /** the `no-jspi` project runs this whole file a second time against the Asyncify build; see the config */
 const withoutJSPI = () => test.info().project.name === 'no-jspi'

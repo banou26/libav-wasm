@@ -1126,9 +1126,11 @@ const build = async (fixture) => {
   return { ...fixture, path: target, cached: false }
 }
 
-export const ensureFixtures = async ({ large = false } = {}) => {
+export const LARGE = process.env.LIBAV_LARGE_FIXTURE === '1'
+
+const ensureFixtures = async () => {
   await mkdir(FIXTURE_DIR, { recursive: true })
-  const wanted = [...FIXTURES, ...(large ? [LARGE_FIXTURE] : [])]
+  const wanted = [...FIXTURES, ...(LARGE ? [LARGE_FIXTURE] : [])]
   const built = []
   for (const fixture of wanted) {
     const result = await build(fixture)
@@ -1136,6 +1138,9 @@ export const ensureFixtures = async ({ large = false } = {}) => {
   }
   return built
 }
+
+/** Playwright's global setup: one process makes the films, before the workers open them */
+export default async () => { await ensureFixtures() }
 
 /**
  * Whatever the owner dropped in fixtures/local. Real world files never enter git, so this tier is empty in
@@ -1154,8 +1159,7 @@ export const localFixtures = async () => {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const large = process.env.LIBAV_LARGE_FIXTURE === '1'
-  const built = await ensureFixtures({ large })
+  const built = await ensureFixtures()
   for (const fixture of built) {
     const { size } = await stat(fixture.path)
     console.log(`${fixture.cached ? 'cached ' : 'built  '} ${fixture.name.padEnd(22)} ${(size / 1e6).toFixed(1)} MB   ${fixture.why}`)

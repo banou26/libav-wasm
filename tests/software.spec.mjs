@@ -1,7 +1,4 @@
 import { expect, test } from '@playwright/test'
-import { ensureFixtures } from '../scripts/fixtures.mjs'
-
-test.beforeAll(async () => { await ensureFixtures() })
 
 test.beforeEach(async ({ page }, info) => {
   await page.goto(info.project.name === 'no-jspi' ? '/?nojspi=1' : '/')
