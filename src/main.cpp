@@ -460,7 +460,8 @@ public:
   /**
    * A clip that was cut without encoding still has every picture from the keyframe before the cut on, marked as not to be seen, and as many
    * behind its end as the last ones need. A browser drops what lies before 0, and with that keyframe all up to the next one. So the unseen
-   * pictures wait here for the first that is seen, and each of them lasts an instant right before it.
+   * pictures wait here for the first that is seen, and each of them lasts an instant right before it. A recording can begin with a keyframe
+   * that is stored before pictures shown earlier, which need ones from before the recording: those are as good as unseen.
    */
   std::deque<QueuedVideo> cut_video;
   size_t cut_video_bytes = 0;
@@ -2788,7 +2789,7 @@ public:
         for (auto& item : unset_video_dts) {
           item.packet->dts = cursor;
           cursor += estimate_video_dts_step(item);
-          ready_video.push_back(item);
+          queue_video(item);
         }
         unset_video_dts.clear();
         return;
@@ -2806,7 +2807,7 @@ public:
       next_dts = dts;
     }
     for (auto& item : unset_video_dts) {
-      ready_video.push_back(item);
+      queue_video(item);
     }
     unset_video_dts.clear();
   }
@@ -2831,18 +2832,21 @@ public:
 
   /** Whether the picture waits, here or behind others that did. */
   bool hold_cut_video(const QueuedVideo& item) {
-    const AVPacket* pkt = item.packet;
+    AVPacket* pkt = item.packet;
     if (pkt->flags & AV_PKT_FLAG_KEY && !cut_video.empty()) {
       place_cut_video();
       // What is left needs to be there only for pictures that are stored after the keyframe and shown before it. An unseen one has none
       // of those that is seen, and what is shown after a seen one belongs to the end of the cut before.
       if (is_unseen(item) || (!cut_video.empty() && cut_video.front().packet->pts >= pkt->pts)) drop_cut_video();
     }
-    if (cut_video.empty() && !is_unseen(item)) {
+    // the first of a run waits as well, since what belongs before it can be stored after it
+    const bool begins = last_video_dts == AV_NOPTS_VALUE && ready_video.empty() && pkt->pts != AV_NOPTS_VALUE;
+    if (cut_video.empty() && !is_unseen(item) && !begins) {
       if (ready_video.empty()) return false;
       ready_video.push_back(item);
       return true;
     }
+    if (pkt->pts == AV_NOPTS_VALUE) pkt->pts = pkt->dts;
     cut_video.push_back(item);
     cut_video_bytes += pkt->size;
     if (!is_unseen(item)) first_seen = min(first_seen, pkt->pts);
@@ -2850,6 +2854,10 @@ public:
     if (first_seen != INT64_MAX && pkt->dts - first_seen > ticks(INSTANT * cut_video.size() + APART, item.out_time_base)) place_cut_video();
     if (cut_video_bytes > MAX_CUT_VIDEO_BYTES) release_cut_video(cut_video.end());
     return true;
+  }
+
+  void queue_video(const QueuedVideo& item) {
+    if (!hold_cut_video(item)) ready_video.push_back(item);
   }
 
   /** Gives the unseen pictures their instants before the first that is seen. Those behind the last that is seen wait on. */
@@ -2867,7 +2875,7 @@ public:
     const auto first = stable_partition(shown.begin(), shown.end(), is_unseen);
     int64_t next = first_seen;
     for (auto it = shown.begin(); it != shown.end(); ++it) {
-      if (it == first) {
+      if (it == first && it != shown.begin()) {
         next = max(next, first_seen + ticks(APART, base));
         seen_from = next * av_q2d(base);
       }
@@ -3095,7 +3103,7 @@ public:
         }
         if (!unset_video_dts.empty()) {
           resolve_unset_video_dts(video_item.packet->dts);
-          ready_video.push_back(video_item);
+          queue_video(video_item);
           continue;
         }
         if (hold_cut_video(video_item)) continue;

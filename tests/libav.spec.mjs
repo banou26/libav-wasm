@@ -982,10 +982,10 @@ for (const [name, end, back] of [['joined-aac.mkv', 3.5, 14.5], ['joined-mp3.mkv
   })
 }
 
-for (const [name, count] of [['trimmed.mp4', 264], ['trimmed-index.mp4', 264], ['two-cuts.mp4', 96]]) {
-  test(`a film that was cut without encoding shows and sounds as it was cut (${name})`, async ({ page }) => {
+for (const [name, count, target] of [['trimmed.mp4', 264], ['trimmed-index.mp4', 264], ['two-cuts.mp4', 96], ['recording.mkv', 144], ['recording.mkv', 144, 1]]) {
+  test(`a film that was cut without encoding shows and sounds as it was cut (${name}${target ? ' after a jump' : ''})`, async ({ page }) => {
     await open(page)
-    const { video, audio } = await page.evaluate((name) => window.harness.timeline(name, { reads: 100 }), name)
+    const { video, audio } = await page.evaluate(([name, target]) => window.harness.timeline(name, { reads: 100, target }), [name, target])
     // a browser drops what lies before 0, and with a keyframe there all up to the next one
     expect(Math.min(...video)).toBeCloseTo(0, 1)
     expect(Math.min(...video)).toBeGreaterThanOrEqual(0)

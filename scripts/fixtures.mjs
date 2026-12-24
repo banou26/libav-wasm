@@ -534,6 +534,24 @@ export const FIXTURES = [
     cuts: [[2, 4], [12, 14]],
   },
   {
+    name: 'h264-opengop-aac.mkv',
+    why: 'pictures behind a keyframe that are shown before it, and need ones from before it',
+    seconds: 10,
+    inputs: inputs(`${WIDTH}x${HEIGHT}`, 24),
+    args: [
+      '-c:v', 'libx264', '-preset', 'fast', '-pix_fmt', 'yuv420p',
+      '-x264-params', 'open-gop=1:keyint=48:min-keyint=48:scenecut=0:bframes=3:b-adapt=0:ref=1:weightp=0', '-c:a', 'aac',
+    ],
+  },
+  {
+    name: 'recording.mkv',
+    why: 'begins anywhere, here with such a keyframe, so the pictures behind it lie before 0',
+    seconds: 7,
+    inputs: ['-ss', '4.3', '-i', join(FIXTURE_DIR, 'h264-opengop-aac.mkv')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy'],
+  },
+  {
     name: 'flash.flv',
     why: 'the sound starts 25 ms before the picture, and FFmpeg refuses to go to a time before the first picture of an flv',
     seconds: 6,
