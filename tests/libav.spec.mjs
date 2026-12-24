@@ -980,6 +980,32 @@ for (const [name, end, back] of [['joined-aac.mkv', 3.5, 14.5], ['joined-mp3.mkv
   })
 }
 
+for (const [name, count] of [['trimmed.mp4', 264], ['trimmed-index.mp4', 264], ['two-cuts.mp4', 96]]) {
+  test(`a film that was cut without encoding shows and sounds as it was cut (${name})`, async ({ page }) => {
+    await open(page)
+    const { video, audio } = await page.evaluate((name) => window.harness.timeline(name, { reads: 100 }), name)
+    // a browser drops what lies before 0, and with a keyframe there all up to the next one
+    expect(Math.min(...video)).toBeCloseTo(0, 1)
+    expect(Math.min(...video)).toBeGreaterThanOrEqual(0)
+    const steps = video.toSorted((a, b) => a - b).map((time, i, all) => (all[i + 1] ?? Infinity) - time)
+    // the ones from outside of the cut are there for less than a thousandth of a second, and the first behind them is as much late
+    const shown = steps.filter((step) => step > 0.005)
+    expect(shown.length).toBe(count)
+    expect(Math.min(...shown)).toBeGreaterThan(0.038)
+    expect(Math.max(...shown.slice(0, -1))).toBeLessThan(0.045)
+    const heard = audio.filter((time) => time >= 0)
+    expect(heard.length).toBeCloseTo(count * 1001 / 24000 / 1024 * 48000, -1)
+    expect(Math.min(...heard.slice(1).map((time, i) => time - heard[i]))).toBeGreaterThan(0.005)
+  })
+}
+
+test('no picture lies before the keyframe that a jump begins with', async ({ page }) => {
+  await open(page)
+  const { video } = await page.evaluate(() => window.harness.timeline('hevc-aac.mkv', { target: 5, reads: 3 }))
+  expect(video[0]).toBeCloseTo(4, 1)
+  expect(Math.min(...video)).toBe(video[0])
+})
+
 test('there is silence before the sound of a second recording that starts long after its picture', async ({ page }) => {
   await open(page)
   const { audio } = await page.evaluate(() => window.harness.timeline('joined-late.mkv', { reads: 100 }))

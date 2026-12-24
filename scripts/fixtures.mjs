@@ -517,6 +517,23 @@ export const FIXTURES = [
     args: ['-c', 'copy', '-movflags', '+frag_keyframe+empty_moov+delay_moov'],
   },
   {
+    name: 'trimmed-index.mp4',
+    why: 'the same with an index, where FFmpeg marks the hidden pictures itself',
+    seconds: 11,
+    inputs: ['-ss', '9', '-i', join(FIXTURE_DIR, 'h264-bframes-aac.mkv')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy'],
+  },
+  {
+    name: 'two-cuts.mp4',
+    why: 'an edit list with two parts, each between two keyframes, so there are hidden pictures and sound in the middle as well',
+    seconds: 20,
+    inputs: ['-i', join(FIXTURE_DIR, 'h264-bframes-aac.mkv')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy'],
+    cuts: [[2, 4], [12, 14]],
+  },
+  {
     name: 'flash.flv',
     why: 'the sound starts 25 ms before the picture, and FFmpeg refuses to go to a time before the first picture of an flv',
     seconds: 6,
@@ -984,6 +1001,47 @@ const shiftSound = async (path) => {
   await writeFile(path, bytes)
 }
 
+/** Gives every track of an mp4 an edit list with these parts, in seconds. FFmpeg writes the boxes for them behind all others. */
+const cutParts = async (path, parts) => {
+  const file = await readFile(path)
+  const box = (kind, ...content) => {
+    const body = Buffer.concat([Buffer.alloc(8), ...content])
+    body.writeUInt32BE(body.length)
+    body.write(kind, 4)
+    return body
+  }
+  const inside = function* (bytes) {
+    for (let at = 8; at < bytes.length; at += bytes.readUInt32BE(at))
+      yield { kind: bytes.toString('latin1', at + 4, at + 8), bytes: Buffer.from(bytes.subarray(at, at + bytes.readUInt32BE(at))) }
+  }
+  const find = (bytes, kind) => [...inside(bytes)].find((one) => one.kind === kind)?.bytes
+  const start = file.lastIndexOf('moov') - 4
+  const moov = file.subarray(start)
+  const scale = find(moov, 'mvhd').readUInt32BE(20)
+  const seconds = parts.reduce((sum, [from, to]) => sum + to - from, 0)
+  const track = (bytes) => {
+    const trackScale = find(find(bytes, 'mdia'), 'mdhd').readUInt32BE(20)
+    // what the list that is there leaves out in front, such as the encoder's delay
+    const delay = find(bytes, 'edts')?.readInt32BE(28) ?? 0
+    const list = Buffer.alloc(8 + 12 * parts.length)
+    list.writeUInt32BE(parts.length, 4)
+    parts.forEach(([from, to], i) => {
+      list.writeUInt32BE((to - from) * scale, 8 + 12 * i)
+      list.writeInt32BE(delay + from * trackScale, 12 + 12 * i)
+      list.writeUInt32BE(1 << 16, 16 + 12 * i)
+    })
+    return box('trak', ...[...inside(bytes)].filter(({ kind }) => kind !== 'edts').flatMap(({ kind, bytes }) => {
+      if (kind !== 'tkhd') return [bytes]
+      bytes.writeUInt32BE(seconds * scale, 28)
+      return [bytes, box('edts', box('elst', list))]
+    }))
+  }
+  await writeFile(path, Buffer.concat([file.subarray(0, start), box('moov', ...[...inside(moov)].map(({ kind, bytes }) => {
+    if (kind === 'mvhd') bytes.writeUInt32BE(seconds * scale, 24)
+    return kind === 'trak' ? track(bytes) : bytes
+  }))]))
+}
+
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
   const stampPath = `${target}.spec`
@@ -1045,6 +1103,7 @@ const build = async (fixture) => {
   if (fixture.layerHevc) await layerHevc(target)
   if (fixture.timePairs) await timePairs(target)
   if (fixture.shiftSound) await shiftSound(target)
+  if (fixture.cuts) await cutParts(target, fixture.cuts)
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }
 }
