@@ -602,6 +602,8 @@ public:
     if (par->codec_id == AV_CODEC_ID_OPUS && par->extradata_size < 19) return false;
     // no mp4 can name the lower rates of AC-3, which old RealMedia films have
     if (par->codec_id == AV_CODEC_ID_AC3 && par->sample_rate < 32000) return false;
+    // what an mp4 has to say about these is in their first frame, and an empty track has none
+    if ((par->codec_id == AV_CODEC_ID_AC3 || par->codec_id == AV_CODEC_ID_EAC3) && par->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) return false;
     return name && browser_audio_codecs.count(name) > 0 && !chrome_refuses_aac_layout(par);
   }
 

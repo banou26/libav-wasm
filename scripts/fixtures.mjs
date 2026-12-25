@@ -923,14 +923,14 @@ export const FIXTURES = [
     inputs: inputs(undefined, '1/12'),
     args: [...encode(1), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
-  {
-    name: 'empty-track.mkv',
-    why: 'a clip of half a second whose sound track has nothing in it, so there is no index of it either',
+  ...['aac', 'ac3'].map((codec) => ({
+    name: `empty-${codec}.mkv`,
+    why: 'a clip of half a second whose sound track has nothing in it, so there is no index of it either, and no frame that says what an mp4 has to about AC-3',
     seconds: 0.5,
     // FFmpeg waits for sound until its source ends
     inputs: [...inputs().slice(0, -1), 'sine=duration=1'],
-    args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-filter:a', 'aselect=0', '-c:a', 'aac'],
-  },
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-filter:a', 'aselect=0', '-c:a', codec],
+  })),
   {
     name: 'real.rm',
     why: 'a film of RealPlayer, whose sound is spread over its pictures and runs by another clock',

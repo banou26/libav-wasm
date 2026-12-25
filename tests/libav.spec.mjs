@@ -781,11 +781,13 @@ test.describe('seeking', { tag: '@both' }, () => {
     expect([audio[0], video[0]]).toEqual([expect.closeTo(0, 1), 0])
   })
 
-  test('a clip of half a second plays though its sound track is empty', async ({ page }) => {
-    await open(page)
-    const { audio, video } = await page.evaluate(() => window.harness.timeline('empty-track.mkv'))
-    expect([audio.length, video.length]).toEqual([0, 5])
-  })
+  for (const codec of ['aac', 'ac3']) {
+    test(`a clip of half a second plays though its sound track is empty (${codec})`, async ({ page }) => {
+      await open(page)
+      const { audio, video } = await page.evaluate((codec) => window.harness.timeline(`empty-${codec}.mkv`, { audioCodecs: [codec] }), codec)
+      expect([audio.length, video.length]).toEqual([0, 5])
+    })
+  }
 
   // the one is silent for a while, and the other begins with a second of pictures that nobody sees and that has no sound
   for (const [name, place] of [['long-hole.mkv', 30], ['unseen-start.mp4', 0]]) {
