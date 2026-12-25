@@ -958,6 +958,14 @@ export const FIXTURES = [
     args: ['-c', 'copy', '-movflags', `delay_moov+default_base_moof${flags}`, ...more],
   })),
   {
+    name: 'recording-long.mp4',
+    why: 'the same in fragments of 4 s, each with its pictures first and its sound behind them, as recorders write it',
+    seconds: 24,
+    inputs: ['-i', join(FIXTURE_DIR, 'recording.mp4')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy', '-movflags', 'delay_moov+default_base_moof', '-frag_duration', '4000000'],
+  },
+  {
     name: 'recording-ahead.mp4',
     why: 'the same in fragments for each track, with the sound 0.3 s ahead of the pictures in the file, as a recorder can store it',
     seconds: 24,

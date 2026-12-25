@@ -391,25 +391,35 @@ test.describe('remuxing', () => {
 for (const name of ['h264-aac.mkv', 'h264-aac.mp4']) {
   test(`the start of a file is fetched once (${name})`, { tag: '@both' }, async ({ page }) => {
     await open(page)
-    const offsets = await page.evaluate((name) => window.harness.openReads(name, 65_536), name)
+    const { offsets } = await page.evaluate((name) => window.harness.openReads(name, 65_536), name)
     expect(offsets.filter((offset) => offset < 65_536), `read at ${offsets}`).toEqual([0])
   })
 }
 
 test('an mp4 whose sound lies long before its pictures is read once, and not back and forth', async ({ page }) => {
   await open(page)
-  const offsets = await page.evaluate(() => window.harness.openReads('early-sound.mp4', 16_384, Infinity))
+  const { offsets } = await page.evaluate(() => window.harness.openReads('early-sound.mp4', 16_384, Infinity))
   // its index is at the end, and FFmpeg reads that first
   expect(offsets.filter((offset, i) => offset < offsets[i - 1]).length, `read at ${offsets}`).toBeLessThan(4)
 })
 
 test('a recording in fragments plays without being read to its end first', async ({ page }) => {
   await open(page)
-  const offsets = await page.evaluate(() => window.harness.openReads('recording.mp4', 65_536))
+  const { offsets } = await page.evaluate(() => window.harness.openReads('recording.mp4', 65_536))
   // how long it is stands in its last fragment, somewhere in the last megabyte of 3.7
   expect(offsets.filter((offset) => offset > 1e6 && offset < 2.5e6), `read at ${offsets}`).toEqual([])
   expect(Math.max(...offsets)).toBeGreaterThan(3e6)
 })
+
+// in small reads, and in large ones that each take in more than the pictures of a fragment
+for (const bufferSize of [65_536, 1_000_000]) {
+  test(`a film with the sound of each fragment behind its pictures is read about once (${bufferSize} bytes at a time)`, async ({ page }) => {
+    await open(page)
+    const { bytes } = await page.evaluate((bufferSize) => window.harness.openReads('recording-long.mp4', bufferSize, Infinity), bufferSize)
+    // it has 3.8 MB, and of its beginning and its end up to 3 MB have been read before it plays
+    expect(bytes).toBeLessThan(7.5e6)
+  })
+}
 
 test('a jump in a film in fragments reads back to a keyframe, and not all from the start', async ({ page }) => {
   await open(page)

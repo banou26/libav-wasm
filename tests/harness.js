@@ -451,12 +451,18 @@ window.harness = {
   async openReads(name, bufferSize, fragments = 1) {
     const { length, read } = await sourceFor(name)
     const offsets = []
-    const traced = (offset, size) => { offsets.push(offset); return read(offset, size) }
+    let bytes = 0
+    const traced = async (offset, size) => {
+      const part = await read(offset, size)
+      offsets.push(offset)
+      bytes += part.byteLength
+      return part
+    }
     const remuxer = await makeRemuxer({ ...common(length, traced), bufferSize })
     try {
       await remuxer.init()
       while (fragments-- && !(await remuxer.read()).finished);
-      return offsets
+      return { offsets, bytes }
     } finally { await remuxer.destroy() }
   },
 
