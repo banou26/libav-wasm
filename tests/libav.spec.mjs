@@ -629,6 +629,13 @@ test.describe('containers', () => {
     }
   })
 
+  test('a preview of a recording has both halves of its keyframe, which are packets of their own', async ({ page }) => {
+    await open(page)
+    const { shots } = await page.evaluate(() => window.harness.thumbnails('h264-fields.ts', [1, 3]))
+    // the lines of one half get lighter with every picture, and those of the other as much darker: this is 58 % of the one, and 42 of the other
+    expect(shots.map(({ error, r }) => error ?? r)).toEqual([expect.closeTo(107, -1), expect.closeTo(116, -1)])
+  })
+
   // a file the muxer refuses is exactly when a thumbnail matters most, and the thumbnail path shares none
   // of the muxer's limits: it decodes in wasm and hands back pixels
   test('thumbnails still work for a file that cannot be remuxed', { tag: '@both' }, async ({ page }) => {

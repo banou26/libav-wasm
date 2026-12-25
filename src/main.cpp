@@ -2607,25 +2607,26 @@ public:
       return result;
     }
 
-    // a previous call left the decoder drained, and this one starts from its own seek regardless
-    flush_video_decoder();
-
-    if (avcodec_send_packet(video_decoder_avcc, packet) < 0) {
-      read_data_function = val::undefined();
-      return result;
-    }
-
     AVFrame* frame = av_frame_alloc();
     if (!frame) {
       read_data_function = val::undefined();
       return result;
     }
 
-    int ret = avcodec_receive_frame(video_decoder_avcc, frame);
-    if (ret == AVERROR(EAGAIN)) {
+    const auto decode = [&](std::initializer_list<AVPacket*> packets) {
+      // a previous call left the decoder drained, and this one starts from its own seek regardless
+      flush_video_decoder();
+      for (auto* pkt : packets) if (const int ret = avcodec_send_packet(video_decoder_avcc, pkt); ret < 0) return ret;
       // a decoder can hold its first frame back until it is told no more packets are coming
       avcodec_send_packet(video_decoder_avcc, nullptr);
-      ret = avcodec_receive_frame(video_decoder_avcc, frame);
+      return avcodec_receive_frame(video_decoder_avcc, frame);
+    };
+    int ret = decode({ packet });
+    // many recordings have a packet for each half of a picture
+    if (ret == AVERROR_EOF) {
+      Packet half(av_packet_alloc());
+      while ((ret = read_packet(half.get())) >= 0 && half->stream_index != video_stream_index) av_packet_unref(half.get());
+      if (ret >= 0) ret = decode({ packet, half.get() });
     }
 
     if (ret < 0 || frame->width <= 0 || frame->height <= 0) {
