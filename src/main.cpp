@@ -532,6 +532,8 @@ public:
   AacConfig header_aac;
   int header_rate = 0;
   bool after_copied_audio = false;
+  /** Where in the file the newest sound comes from. The packets that the encoder makes of it do not say. */
+  int64_t audio_pos = 0;
 
   /**
    * How far past a seek target, or the start of the file, fragments are cut every FRAGMENT_SECONDS, in
@@ -2896,7 +2898,7 @@ public:
     if (!frag_open) {
       frag_open = true;
       frag_pts = pkt->pts == AV_NOPTS_VALUE ? 0 : pkt->pts * av_q2d(base);
-      frag_pos = pkt->pos;
+      frag_pos = pkt->pos < 0 ? audio_pos : pkt->pos;
       frag_seconds = 0;
     }
     frag_seconds += pkt->duration * av_q2d(base);
@@ -3059,6 +3061,7 @@ public:
       }
       AVPacket* pkt = waiting_audio.front().release();
       waiting_audio.pop_front();
+      if (pkt->pos >= 0) audio_pos = pkt->pos;
       if (aac_changes(pkt)) convert_copied_audio(pkt, out_stream);
       if (needs_audio_transcoding) {
         keep_in_time(pkt);

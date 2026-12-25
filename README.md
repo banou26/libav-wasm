@@ -64,7 +64,7 @@ const mime = `video/mp4; codecs="${codecs}"`
 // once, before the first append, and never again: every fragment, after any seek too, is written at its own time
 sourceBuffer.timestampOffset = timestampOffset
 
-// { data, pts, duration, offset, finished }: data appends straight to a SourceBuffer
+// { data, pts, duration, offset, finished }: data appends straight to a SourceBuffer, offset is its place in the file
 const chunk = await remuxer.read()
 
 // rebuilds the muxer and starts again from the keyframe at or before this timestamp

@@ -1211,6 +1211,14 @@ test.describe('a song', () => {
     expect(jumps.map(({ beeps }) => beeps[0]?.[0])).toEqual([3, 6, 9])
   })
 
+  // from which a player guesses how long a film is that does not say so
+  test('that is converted names its place in the file', async ({ page }) => {
+    await open(page)
+    const { places } = await page.evaluate(() => window.harness.timeline('voice.mp3', { video: 'none', reads: 100 }))
+    expect(places).toHaveLength(12)
+    places.forEach((place, second) => expect(place, `the piece from ${second} s`).toBeCloseTo((second + 0.5) / 12, 1))
+  })
+
   // from an index that FFmpeg misreads, without a time in any packet, and in AC-3 at a rate that no mp4 can name
   for (const name of ['silence.mpc', 'silence.wav', 'silence.ac3']) {
     test(`ends at its time after a jump (${name})`, async ({ page }) => {
