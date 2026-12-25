@@ -649,6 +649,30 @@ test.describe('containers', () => {
     }
   })
 
+  test('a jump in a long recording reads its way back to the keyframe once, and little else', async ({ page }) => {
+    await open(page)
+    // with the reads of the player, and in small ones, of which the way back takes 23
+    for (const [bufferSize, most] of [[undefined, 1], [100_000, 35]]) {
+      const { steps: [{ pts, offsets }] } = await page.evaluate((bufferSize) => window.harness.seek('far-keyframes.m2ts', [57], { bufferSize }), bufferSize)
+      expect(pts).toBeCloseTo(50, 2)
+      expect(offsets.length, `read at ${offsets}`).toBeLessThanOrEqual(most)
+    }
+  })
+
+  test('jumps in a program stream begin at the last keyframe, wherever in a picture their reading begins', async ({ page }) => {
+    await open(page)
+    // from 0.3 s behind a keyframe they begin to read close to it
+    const { steps } = await page.evaluate(() => window.harness.seek('hevc.mpg', Array.from({ length: 20 }, (_, i) => i + 0.3), { bufferSize: 100_000 }))
+    expect(steps.map(({ pts }) => pts)).toEqual(steps.map((_, i) => expect.closeTo(i, 2)))
+  })
+
+  test('the previews of a program stream with many pictures in a packet show the last keyframe', async ({ page }) => {
+    await open(page)
+    const { shots } = await page.evaluate(() => window.harness.thumbnails('mpeg2.mpg', Array.from({ length: 20 }, (_, i) => i + 0.5), { bufferSize: 16_384 }))
+    // most pictures name no time, and what FFmpeg takes for it is up to a second off
+    for (const [i, { r }] of shots.entries()) expect(Math.abs(secondFromRed(r) - i), `at ${i} s`).toBeLessThan(2)
+  })
+
   test('a preview of a recording has both halves of its keyframe, which are packets of their own', async ({ page }) => {
     await open(page)
     const { shots } = await page.evaluate(() => window.harness.thumbnails('h264-fields.ts', [1, 3]))

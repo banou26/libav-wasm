@@ -626,6 +626,27 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p'],
   },
   {
+    name: 'far-keyframes.m2ts',
+    why: 'a long recording names no place of a keyframe, and here one lies up to 2.5 MB before the place of a jump',
+    seconds: 60,
+    inputs: inputs(),
+    args: [...encode(FPS * 10), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-muxrate', '2M'],
+  },
+  {
+    name: 'hevc.mpg',
+    why: 'any place in the middle of a program stream lies in a picture, and the rest of it comes first, with the next picture joined to it',
+    seconds: 20,
+    inputs: inputs(),
+    args: ['-vf', 'noise=alls=20:allf=t', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none:keyint=10:min-keyint=10:scenecut=0', '-crf', '28', '-pix_fmt', 'yuv420p', '-c:a', 'mp2', '-f', 'vob'],
+  },
+  {
+    name: 'mpeg2.mpg',
+    why: 'as on a DVD: a packet has the end of one picture and some whole ones, and FFmpeg knows the place of the first of them only',
+    seconds: 20,
+    inputs: inputs(undefined, 25),
+    args: ['-filter:v', colourByTime, '-g', '25', '-bf', '2', '-sc_threshold', '1000000000', '-c:v', 'mpeg2video', '-q:v', '6', '-pix_fmt', 'yuv420p', '-c:a', 'mp2', '-f', 'vob'],
+  },
+  {
     name: 'clock-again.ts',
     why: 'the clock of a transport stream has 33 bits, and it starts again 2.3 s into this one',
     seconds: 8,

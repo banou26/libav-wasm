@@ -2020,7 +2020,8 @@ public:
 
       if (is_keyframe) {
         pos = packet->pos;
-        pts = content_seconds(packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts, in_stream->time_base);
+        // one that comes first after a jump in a recording can lack its time
+        pts = packet_ms(packet) < INFINITY ? packet_ms(packet) / 1000 : timestamp;
         duration = packet->duration * av_q2d(in_stream->time_base);
         break;
       } else {
@@ -2118,47 +2119,108 @@ public:
   }
 
   /**
+   * The place in a recording that comes before a time, by no more than the given number of bytes as far as one can tell. It goes by how much
+   * of the film lies before that time, and then by the pictures it finds. FFmpeg's own search is after the very packet, and reads in 10 to 40
+   * places.
+   */
+  int64_t place_before(int64_t time, int64_t bytes) {
+    const auto base = input_format_context->streams[video_stream_index]->time_base;
+    int64_t from = offset_in(base), from_pos = 0, to_pos = input_length;
+    int64_t to = max(time, from + av_rescale_q(max<int64_t>(0, input_format_context->duration), AV_TIME_BASE_Q, base)) + 1;
+    for (int tries = 0;; ++tries) {
+      const int64_t ahead = av_rescale(time - from, to_pos - from_pos, to - from);
+      if (ahead <= bytes || to_pos - from_pos <= bytes) return from_pos;
+      // halves what is left where some parts of a film have far more bytes than others
+      const int64_t pos = from_pos + (tries < 5 ? ahead - bytes * 3 / 4 : (to_pos - from_pos) / 2);
+      Packet pkt(av_packet_alloc());
+      if (!pkt) throw bad_alloc();
+      int ret = go_to(pos);
+      while (ret >= 0 && (ret = read_frame(pkt.get())) >= 0 && (pkt->stream_index != video_stream_index || pkt->dts == AV_NOPTS_VALUE)) av_packet_unref(pkt.get());
+      if (ret == AVERROR_EXIT) return ret;
+      if (ret >= 0 && pkt->dts <= time) {
+        from = pkt->dts;
+        from_pos = pos;
+      } else {
+        if (ret >= 0) to = pkt->dts;
+        to_pos = pos;
+      }
+    }
+  }
+
+  /** Leaves out the first bytes there, since FFmpeg goes back by a few from where it begins, to find the start of a Blu-ray packet. */
+  int go_to(int64_t pos) {
+    const int ret = av_seek_frame(input_format_context, -1, pos, AVSEEK_FLAG_BYTE);
+    if (ret >= 0 && pos) avio_skip(input_format_context->pb, 16);
+    return ret;
+  }
+
+  /**
+   * Reads up to the target, and leaves the last keyframe before it to read_packet() with what comes behind that. Gives 1 for one, 0 for none,
+   * or an error. Without a look the first keyframe is the one. In a recording it begins anywhere, reads up to the picture at `until`, and sets
+   * that to the first one that it has read as a whole and whose place is known: one without a time can have the rest of another before it.
+   */
+  int keep_keyframe(int64_t target, bool look, int64_t* until = nullptr) {
+    place = {};
+    const int64_t end = until ? *until : INT64_MAX;
+    for (bool found = false, first = true;;) {
+      Packet pkt(av_packet_alloc());
+      if (!pkt) throw bad_alloc();
+      const int ret = read_frame(pkt.get());
+      if (ret == AVERROR_EXIT) return ret;
+      // the end of the film, or of what can be read of it
+      if (ret < 0) return found;
+      bool passed = false;
+      if (pkt->stream_index == video_stream_index) {
+        const bool key = pkt->flags & AV_PKT_FLAG_KEY;
+        const int64_t time = key && pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+        if (until && exchange(first, false) && time == AV_NOPTS_VALUE) continue;
+        if (until && *until == end && pkt->pos >= 0) *until = pkt->pos;
+        passed = time > target || pkt->pos >= end;
+        if (passed && !found) return 0;
+        if (key && !passed) {
+          found = true;
+          // what a jump to this one would not have read
+          if (look) place.packets.erase(remove_if(place.packets.begin(), place.packets.end(), [&, time = packet_ms(pkt.get())](const Packet& before) {
+            return before->stream_index == video_stream_index || packet_ms(before.get()) < time;
+          }), place.packets.end());
+        }
+        if (!found) continue;
+      }
+      place.packets.push_back(std::move(pkt));
+      if (found && (passed || !look)) return 1;
+    }
+  }
+
+  /**
    * Goes to the last keyframe at or before the target, and leaves it to read_packet() with what has been read behind it. An index leads
-   * there. A transport stream has none, and a jump in it lands at any packet, so this starts before the target and looks. An AVI without one
-   * is known only as far as it has been read, so this reads on from there.
+   * there. A recording (a transport or program stream) has none, so this looks through what comes before the target, one part after the
+   * other. An AVI without one is known only as far as it has been read, so this reads on from there.
    */
   int seek_to_picture(int64_t target) {
     auto* stream = input_format_context->streams[video_stream_index];
-    const int64_t start = offset_in(stream->time_base), second = max<int64_t>(1, av_rescale_q(1, {1, 1}, stream->time_base));
-    for (int64_t back = stream->pts_wrap_bits == 33 ? second : 0;; back = max(second, back * 2)) {
-      place = {};
-      const int64_t from = max(start, target - back);
-      if (const int ret = av_seek_frame(input_format_context, video_stream_index, from, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
-      const bool look = back || (!strcmp(input_format_context->iformat->name, "avi") && av_index_search_timestamp(stream, target, AVSEEK_FLAG_ANY) < 0);
-      for (bool found = false, passed = false;;) {
-        if (found && (passed || !look)) return 0;
-        Packet pkt(av_packet_alloc());
-        if (!pkt) throw bad_alloc();
-        const int ret = read_frame(pkt.get());
-        if (ret == AVERROR_EXIT) return ret;
-        // the end of the film, or of what can be read of it
-        if (ret < 0 && found) return 0;
-        if (ret < 0) break;
-        if (pkt->stream_index == video_stream_index) {
-          const bool key = pkt->flags & AV_PKT_FLAG_KEY;
-          passed = (key && pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts) > target;
-          if (passed && !found) break;
-          if (key && !passed) {
-            found = true;
-            // what a jump to this one would not have read
-            if (look) place.packets.erase(remove_if(place.packets.begin(), place.packets.end(), [&, time = packet_ms(pkt.get())](const Packet& before) {
-              return before->stream_index == video_stream_index || packet_ms(before.get()) < time;
-            }), place.packets.end());
-          }
-          if (!found) continue;
-        }
-        place.packets.push_back(std::move(pkt));
+    const string_view format = input_format_context->iformat->name;
+    if (format == "mpegts" || format == "mpeg") {
+      // as much as one read gives, or a second of film
+      const int64_t bytes = max<int64_t>(buffer_size, input_format_context->bit_rate / 8);
+      int64_t until = INT64_MAX;
+      for (int64_t pos = place_before(target, bytes);; pos = max<int64_t>(0, pos - bytes * 9 / 10)) {
+        if (pos < 0) return pos;
+        if (const int ret = go_to(pos); ret < 0) return ret;
+        if (const int ret = keep_keyframe(target, true, &until)) return min(ret, 0);
+        if (!pos) break;
       }
-      if (from == start) {
-        place = {};
-        return seek_to_start();
+    } else {
+      const int64_t start = offset_in(stream->time_base), second = max<int64_t>(1, av_rescale_q(1, {1, 1}, stream->time_base));
+      for (int64_t back = 0;; back = max(second, back * 2)) {
+        const int64_t from = max(start, target - back);
+        if (const int ret = av_seek_frame(input_format_context, video_stream_index, from, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
+        const bool look = back || (format == "avi" && av_index_search_timestamp(stream, target, AVSEEK_FLAG_ANY) < 0);
+        if (const int ret = keep_keyframe(target, look)) return min(ret, 0);
+        if (from == start) break;
       }
     }
+    place = {};
+    return seek_to_start();
   }
 
   int read_packet(AVPacket* pkt) {
