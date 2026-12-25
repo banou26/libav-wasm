@@ -630,6 +630,16 @@ test.describe('seeking', { tag: '@both' }, () => {
     })
   }
 
+  // FFmpeg takes another way then and said that it got there: to the start of a film without cues, and to a fragment near it
+  for (const name of ['held-pictures.mkv', 'recording-listed.mp4']) {
+    test(`a jump whose read fails has not got there, and the next one does (${name})`, async ({ page }) => {
+      await open(page)
+      const [lost, next] = await page.evaluate((name) => window.harness.lostSeek(name, 8.5), name)
+      expect(lost).toBe('Cancelled')
+      expect(next).toBeCloseTo(8, 1)
+    })
+  }
+
   /**
    * A seek must not re-read the container header.
    *
@@ -1186,7 +1196,10 @@ test.describe('thumbnails', () => {
       expect(duration).toBeCloseTo(24, 0)
       expect(listed.map(({ t, r }) => [Math.round(t * 10) / 10, secondFromRed(r)])).toEqual(listed.map((_, i) => [i, i]))
       expect(listed.length).toBeLessThan(12)
-      const { shots } = await page.evaluate((name) => window.harness.thumbnails(name, [12.5, 13.8, 3.2, 15, 23.9]), name)
+      // the source fails for the first one
+      const { shots: [failed, ...shots] } = await page.evaluate((name) =>
+        window.harness.thumbnails(name, [12.5, 12.5, 13.8, 3.2, 15, 23.9], { lost: true }), name)
+      expect(failed.error).toContain('Cancelled')
       expect(shots.map(({ r }) => secondFromRed(r))).toEqual([12, 13, 3, 15, 23])
     })
   }

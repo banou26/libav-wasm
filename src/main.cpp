@@ -1956,6 +1956,7 @@ public:
   // Leaves the keyframe at or before `timestamp` in `packet`, with pos/pts/duration updated to match.
   // False means there is nothing to hand back: a failed seek, a cancelled read, or EOF.
   bool seek_to_keyframe(double timestamp) {
+    forget_failed_read();
     AVStream* video_stream = input_format_context->streams[video_stream_index];
 
     // the caller counts from the start of the content, the input counts from its own clock, and
@@ -1971,7 +1972,7 @@ public:
     }
 
     place = {};
-    if ((timestamp <= 0 ? seek_to_start() : seek_to_picture(seek_target)) < 0) return false;
+    if ((timestamp <= 0 ? seek_to_start() : seek_to_picture(seek_target)) < 0 || input_format_context->pb->error) return false;
     // which are without sound
     place.searched = true;
 
@@ -2075,6 +2076,17 @@ public:
     while ((ret = av_read_frame(input_format_context, pkt)) == AVERROR(EAGAIN));
     const auto* input = input_format_context->pb;
     return ret >= 0 || !input->eof_reached ? ret : input->error == AVERROR_EXIT ? AVERROR_EXIT : AVERROR_EOF;
+  }
+
+  /**
+   * A read that failed or was cancelled leaves both of these set, and avio_seek clears neither. avio_read returned the error in place of EOF,
+   * so the end of the file read as cancelled and the trailer was never written. With eof_reached, avio_seek refuses to go a short way
+   * forward, so a seek that replaced another one failed as cancelled. A jump that has the error again did not get there, whatever FFmpeg
+   * says: where the way of the format fails it takes another.
+   */
+  void forget_failed_read() {
+    input_format_context->pb->error = 0;
+    input_format_context->pb->eof_reached = 0;
   }
 
   /**
@@ -2698,9 +2710,7 @@ public:
     resolved_promise.await();
     read_data_function = read_function;
     subtitles.clear();
-    // a call that was cancelled left both set
-    input_format_context->pb->error = 0;
-    input_format_context->pb->eof_reached = 0;
+    forget_failed_read();
 
     const AVRational base = input_format_context->streams[video_stream_index]->time_base;
     const int64_t end = av_rescale_q(to * AV_TIME_BASE, AV_TIME_BASE_Q, base);
@@ -2717,7 +2727,7 @@ public:
 
     ReadResult result;
     result.subtitles = subtitles;
-    result.cancelled = ret == AVERROR_EXIT;
+    result.cancelled = input_format_context->pb->error;
     read_data_function = val::undefined();
     return result;
   }
@@ -3560,14 +3570,11 @@ public:
       stream->time_base
     );
 
-    // A read this seek cancelled left both of these set, and avio_seek clears neither. avio_read returned the error in
-    // place of EOF, so the end of the file read as cancelled and the trailer was never written. With eof_reached,
-    // avio_seek refuses to go a short way forward, so a seek that replaced another one failed as cancelled.
-    input_format_context->pb->error = 0;
-    input_format_context->pb->eof_reached = 0;
+    forget_failed_read();
     int ret = song() ? seek_sound(timestamp)
       : timestamp <= 0 ? seek_to_start()
       : seek_to_picture(seek_target);
+    if (input_format_context->pb->error) ret = input_format_context->pb->error;
     if (ret < 0) {
       printf("ERROR: av_seek_frame: %s\n", ffmpegErrStr(ret).c_str());
       ReadResult cancelled_result;

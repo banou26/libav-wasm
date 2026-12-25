@@ -584,14 +584,19 @@ window.harness = {
     }
   },
 
-  /** `times` are those of all keyframes in the list if left out. */
-  async thumbnails(name, times, { workerUrl, viaRemuxer = false, row } = {}) {
+  /** `times` are those of all keyframes in the list if left out. With `lost` the source fails for the first of them. */
+  async thumbnails(name, times, { workerUrl, viaRemuxer = false, row, lost = false } = {}) {
     const { length, read } = await sourceFor(name)
     const make = viaRemuxer ? makeRemuxer : makeThumbnailer
-    const instance = await make(common(length, read, workerUrl))
+    let failing = false
+    const instance = await make(common(length, async (offset, size) => {
+      if (failing) throw new Error('lost')
+      return read(offset, size)
+    }, workerUrl))
     try {
       const meta = await instance.init()
       const shots = []
+      failing = lost
       for (const t of times ?? meta.indexes.map(({ timestamp }) => timestamp)) {
         try {
           const png = await instance.readKeyframe(t)
@@ -599,6 +604,7 @@ window.harness = {
         } catch (error) {
           shots.push({ t, error: String(error).slice(0, 160) })
         }
+        failing = false
       }
       return {
         duration: viaRemuxer ? meta.info.input.duration : meta.duration,
@@ -683,6 +689,26 @@ window.harness = {
     try {
       const header = await remuxer.init()
       return Promise.all([header, await remuxer.read(), await remuxer.seek(30)].map(({ data }) => hexSha256(data)))
+    } finally { await remuxer.destroy() }
+  },
+
+  /** where a jump gets to whose first read fails, and where the next one does */
+  async lostSeek(name, target) {
+    const { length, read } = await sourceFor(name)
+    let failing = false
+    const remuxer = await makeRemuxer({
+      ...common(length, async (offset, size) => {
+        if (!failing) return read(offset, size)
+        failing = false
+        throw new Error('lost')
+      }),
+      bufferSize: 4_096,
+    })
+    const seek = () => remuxer.seek(target).then(({ pts }) => pts, (error) => error.message)
+    try {
+      await remuxer.init()
+      failing = true
+      return [await seek(), await seek()]
     } finally { await remuxer.destroy() }
   },
 
