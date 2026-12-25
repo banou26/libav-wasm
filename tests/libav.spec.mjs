@@ -631,8 +631,8 @@ test.describe('containers', () => {
   })
 
   // theora has no mp4 mapping and no browser decodes it, so this one cannot be made to play. What it must
-  // not do is take the module down, or hand back a pointer where a reason belongs.
-  for (const name of ['theora-vorbis.ogv', 'h264-bframes.avi']) {
+  // not do is take the module down, or hand back a pointer where a reason belongs. The others would show their pictures in the wrong order.
+  for (const name of ['theora-vorbis.ogv', 'h264-bframes.avi', 'raw-bframes.264', 'raw.hevc']) {
     test(`a video codec that cannot reach a browser says so (${name})`, { tag: '@both' }, async ({ page }) => {
       await open(page)
       const message = await page.evaluate((name) =>
@@ -718,6 +718,16 @@ test.describe('seeking', { tag: '@both' }, () => {
     await open(page)
     const { steps } = await page.evaluate(() => window.harness.seek('h264-aac.ts', [12, 5.9, 17.5, 40]))
     expect(steps.map(({ pts }) => pts)).toEqual([12, 4, 16, 18].map((time) => expect.closeTo(time, 2)))
+  })
+
+  test('a raw film, which has neither times nor an index, plays at an even pace and jumps to its keyframes', async ({ page }) => {
+    await open(page)
+    const { video } = await page.evaluate(() => window.harness.timeline('raw.264', { reads: 100 }))
+    expect(video).toEqual(Array.from({ length: 30 }, (_, i) => expect.closeTo(i / 10, 3)))
+    const { steps } = await page.evaluate(() => window.harness.seek('raw.264', [2.5, 1.5, 0, 2]))
+    expect(steps.map(({ pts }) => pts)).toEqual([2, 0, 0, 2])
+    const { shots } = await page.evaluate(() => window.harness.thumbnails('raw.264', [2.5, 1.5]))
+    expect(shots.map(({ r }) => secondFromRed(r))).toEqual([2, 0])
   })
 
   test('a jump to the start begins with the first keyframe, also where others are stored before their time', async ({ page }) => {

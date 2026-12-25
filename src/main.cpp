@@ -1557,9 +1557,9 @@ public:
 
   std::string parse_video_mime_type(AVStream* in_stream) {
     AVCodecParameters* in_codecpar = in_stream->codecpar;
-    // an AVI or OGM says only when a picture is decoded, and a browser would show it then, which with B-frames is another order
+    // an AVI, an OGM or a raw film says no more than when a picture is decoded, and with B-frames a browser would show them in that order
     const string_view format = input_format_context->iformat->name;
-    if (in_codecpar->video_delay && (format == "avi" || format == "ogg")) return "";
+    if (in_codecpar->video_delay && (format == "avi" || format == "ogg" || format == "h264" || format == "hevc")) return "";
     switch (in_codecpar->codec_id) {
       case AV_CODEC_ID_H264: return parse_h264_mime_type(in_codecpar);
       case AV_CODEC_ID_HEVC: return parse_h265_mime_type(in_codecpar);
@@ -2525,11 +2525,7 @@ public:
     int ret = following ? catch_up(from_ms, started) : 0;
     if (ret < 0 && ret != AVERROR_EXIT) throw runtime_error(ffmpegErrStr(ret));
     int count = 0;
-    // a raw film that names no frame rate gets a tick of a clock with 1.2 million of them a second for each picture
-    const auto lasts = [&](const AVFrame* f) {
-      const double ms = f->duration * av_q2d(base) * 1000;
-      return ms >= 1 ? ms : fps > 0 ? 1000 / fps : 0;
-    };
+    const auto lasts = [&](const AVFrame* f) { return f->duration > 0 ? f->duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0; };
     /** Returns whether the reader takes no more. */
     const auto hand_out = [&](const AVFrame* f, double pts_ms) {
       val info = video_format(f);

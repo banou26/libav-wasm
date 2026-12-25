@@ -1,0 +1,40 @@
+A raw film, as a camera writes one, has no times and no index. FFmpeg counts them for most formats, but not for H.264 and HEVC, so it
+could not jump in those at all. Now it does, and a jump reads on to the keyframe. And where a film names no frame rate, a picture lasted
+for one tick of a clock with 1.2 million a second, since a frame rate made of that clock came before the 25 that the format has for this
+case. Still the case in FFmpeg 9.1.
+
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -692,14 +692,14 @@
+     *pden = 0;
+     switch (st->codecpar->codec_type) {
+     case AVMEDIA_TYPE_VIDEO:
+-        if (st->r_frame_rate.num && (!pc || !codec_framerate.num)) {
+-            *pnum = st->r_frame_rate.den;
+-            *pden = st->r_frame_rate.num;
+-        } else if ((s->iformat->flags & AVFMT_NOTIMESTAMPS) &&
+-                   !codec_framerate.num &&
+-                   st->avg_frame_rate.num && st->avg_frame_rate.den) {
++        if ((s->iformat->flags & AVFMT_NOTIMESTAMPS) &&
++            !codec_framerate.num &&
++            st->avg_frame_rate.num && st->avg_frame_rate.den) {
+             *pnum = st->avg_frame_rate.den;
+             *pden = st->avg_frame_rate.num;
++        } else if (st->r_frame_rate.num && (!pc || !codec_framerate.num)) {
++            *pnum = st->r_frame_rate.den;
++            *pden = st->r_frame_rate.num;
+         } else if (st->time_base.num * 1000LL > st->time_base.den) {
+             *pnum = st->time_base.num;
+             *pden = st->time_base.den;
+@@ -1129,6 +1129,11 @@
+ 
+         if (has_decode_delay_been_guessed(st))
+             pkt->dts = select_from_pts_buffer(st, sti->pts_buffer, pkt->dts);
++    }
++    if (!onein_oneout && (s->iformat->flags & AVFMT_NOTIMESTAMPS) &&
++        pkt->pts == AV_NOPTS_VALUE && pkt->dts == AV_NOPTS_VALUE) {
++        pkt->dts     = sti->cur_dts;
++        sti->cur_dts = av_add_stable(st->time_base, pkt->dts, duration, 1);
+     }
+     // We skipped it above so we try here.
+     if (!onein_oneout)

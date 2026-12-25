@@ -18,7 +18,7 @@ Playback depends on the **codecs** in the file.
 | audio | aac, opus, flac | ac3, eac3, truehd, dts, mp3, vorbis, wma, pcm, … | codecs with no decoder |
 
 This table describes the default passthrough mode. It rejects video outside the list at init, and video with B-frames
-in AVI and OGM, which do not say when a picture is shown.
+in AVI, OGM and raw files, which do not say when a picture is shown.
 Software mode and thumbnails also decode MPEG-2, MPEG-4 Part 2, VP8, Theora, VC-1, WMV1/2/3,
 DivX 3, DV, FLV, H.263, RealVideo, VP6, Sorenson, Cinepak, Indeo and Microsoft Video 1, then ProRes, DNxHD and CineForm
 from film editing, and FFV1, HuffYUV, Ut Video, MagicYUV and Lagarith, which lose nothing. Neither mode re-encodes video.
@@ -30,6 +30,9 @@ Timestamps are reported relative to the start of the content, so a format whose 
 own, at load and after every seek, with no edit list: the 10 s keeps a B-frame stream's first decode times and an
 audio track's priming, which come before 0, from being negative, and `init()` hands back the `timestampOffset` that
 takes it off again.
+
+Raw H.264 and HEVC has no times and no index. Its pictures come at the rate that it names, or 25 a second,
+`info.input.duration` is 0, and a seek or a preview reads on to a place that it has not been to.
 
 A film that was cut off, as an unfinished download is, plays to its last whole picture in mp4, Matroska, WebM, MPEG-TS,
 AVI, FLV, Ogg and RealMedia. In other formats (.vob, .mpg, .wmv, .nut, raw streams) the last picture can be an incomplete one.
