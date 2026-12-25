@@ -1,0 +1,42 @@
+In a transport or program stream each keyframe of VC-1 has the headers of the film with it. After a jump FFmpeg reads the pictures up to
+the next one as if they were of a simpler profile, and calls most of them keyframes. Now none of them is one: only the advanced profile has
+start codes, so where a picture has one its header is still to come. Repaired in FFmpeg after 9.1, which goes by the headers it has kept.
+And where a recording begins between two keyframes, the decoder drew what changes in the picture on a gray one until the next keyframe.
+
+--- a/libavcodec/vc1dec.c
++++ b/libavcodec/vc1dec.c
+@@ -1054,8 +1054,9 @@
+         goto err;
+     }
+ 
+-    /* skip B-frames if we don't have reference frames */
+-    if (!s->last_pic.ptr && s->pict_type == AV_PICTURE_TYPE_B) {
++    /* skip frames if we don't have their reference frames */
++    if ((!s->last_pic.ptr && s->pict_type == AV_PICTURE_TYPE_B) ||
++        (!s->next_pic.ptr && s->pict_type == AV_PICTURE_TYPE_P)) {
+         av_log(v->s.avctx, AV_LOG_DEBUG, "Skipping B frame without reference frames\n");
+         goto end;
+     }
+--- a/libavcodec/vc1_parser.c
++++ b/libavcodec/vc1_parser.c
+@@ -78,10 +78,9 @@
+         ff_vc1_decode_entry_point(avctx, &vpc->v, &gb);
+         break;
+     case VC1_CODE_FRAME & 0xFF:
+         if(vpc->v.profile < PROFILE_ADVANCED)
+-            ret = ff_vc1_parse_frame_header    (&vpc->v, &gb);
+-        else
+-            ret = ff_vc1_parse_frame_header_adv(&vpc->v, &gb);
++            break;
++        ret = ff_vc1_parse_frame_header_adv(&vpc->v, &gb);
+ 
+         if (ret < 0)
+             break;
+@@ -258,6 +257,7 @@
+ static av_cold int vc1_parse_init(AVCodecParserContext *s)
+ {
+     VC1ParseContext *vpc = s->priv_data;
++    s->pict_type = AV_PICTURE_TYPE_NONE;
+     vpc->v.s.slice_context_count = 1;
+     vpc->v.first_pic_header_flag = 1;
+     vpc->v.parse_only = 1;

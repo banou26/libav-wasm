@@ -640,6 +640,17 @@ test('a jump to a picture that needs others shows the same, whatever was shown b
   expect(again).toEqual(first)
 })
 
+test('a recording of VC-1 shows the same picture after a jump as when it plays, from its first keyframe on', async ({ page }) => {
+  const { whole, first, cut } = await page.evaluate(async () => {
+    const { pictures: whole } = await window.harness.follow('vc1.ts', {})
+    // so little is read at once that each begins less than a second before its place
+    const jump = async (seek) => (await window.harness.follow('vc1.ts', { seek, from: seek * 1000, first: true, bufferSize: 1024 })).pictures[0]
+    return { whole, first: await Promise.all([0.55, 3.55, 9.55, 15.55, 19.55].map(jump)), cut: (await window.harness.follow('vc1-cut.ts', {})).pictures[0].ptsMs }
+  })
+  expect([whole[0].ptsMs, cut]).toEqual([0, 1000])
+  expect(first.map(({ ptsMs, sha256 }) => [ptsMs, sha256])).toEqual([500, 3500, 9500, 15500, 19500].map((time) => [time, whole.find(({ ptsMs }) => ptsMs === time).sha256]))
+})
+
 for (const name of ['divx3.avi', 'xvid.avi', 'scenes.avi']) {
   test(`an AVI that lacks its index, as an unfinished download does, jumps like the whole film (${name})`, async ({ page }) => {
     const [whole, cut] = await page.evaluate(async name => {

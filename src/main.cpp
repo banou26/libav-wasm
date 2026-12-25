@@ -1293,6 +1293,12 @@ public:
 
   bool is_realmedia() const { return !strcmp(input_format_context->iformat->name, "rm"); }
 
+  /** A transport or program stream. It has no index, and no place in it is known but its start. */
+  bool is_recording() const {
+    const string_view format = input_format_context->iformat->name;
+    return format == "mpegts" || format == "mpeg";
+  }
+
   /** RealMedia can name a track for each speed of a connection and hold packets for one of them only. -1 where this does not matter. */
   int filled_track(AVMediaType type) const {
     return is_realmedia() ? av_find_best_stream(input_format_context, type, -1, -1, nullptr, 0) : -1;
@@ -1472,16 +1478,12 @@ public:
     return start_time_offset ? av_rescale_q(start_time_offset, AV_TIME_BASE_Q, time_base) : 0;
   }
 
-  // The clock of a transport stream starts again after 26.5 hours, and a recording over that moment starts below 0. B-pictures
-  // are stored before their time, hence the second.
   int seek_to_start() {
     if (song()) return seek_sound(0);
-    const auto* stream = input_format_context->streams[video_stream_index];
-    const int64_t start = start_time_offset > 0 || stream->pts_wrap_bits != 33 ? 0 : start_time_offset - AV_TIME_BASE;
-    const auto base = stream->time_base;
-    const int ret = av_seek_frame(input_format_context, video_stream_index, av_rescale_q(start, AV_TIME_BASE_Q, base), AVSEEK_FLAG_BACKWARD);
-    // FLV refuses a time before its first picture, and a raw stream has none
-    return ret < 0 ? av_seek_frame(input_format_context, -1, 0, AVSEEK_FLAG_BYTE) : ret;
+    // A recording can start at any time, below 0 as well, and its first two pictures can have the same one. FLV refuses a time before its
+    // first picture, and a raw stream has none.
+    const int ret = is_recording() ? -1 : av_seek_frame(input_format_context, video_stream_index, 0, AVSEEK_FLAG_BACKWARD);
+    return ret < 0 ? go_to(0) : ret;
   }
 
   // Goes further back than asked, since a decoder needs a run-up: more than 0.1 s for lossless WMA and an MP3 of 8 kbit/s. What
@@ -2193,13 +2195,12 @@ public:
 
   /**
    * Goes to the last keyframe at or before the target, and leaves it to read_packet() with what has been read behind it. An index leads
-   * there. A recording (a transport or program stream) has none, so this looks through what comes before the target, one part after the
-   * other. An AVI without one is known only as far as it has been read, so this reads on from there.
+   * there. A recording has none, so this looks through what comes before the target, one part after the other. An AVI without one is known
+   * only as far as it has been read, so this reads on from there.
    */
   int seek_to_picture(int64_t target) {
     auto* stream = input_format_context->streams[video_stream_index];
-    const string_view format = input_format_context->iformat->name;
-    if (format == "mpegts" || format == "mpeg") {
+    if (is_recording()) {
       // as much as one read gives, or a second of film
       const int64_t bytes = max<int64_t>(buffer_size, input_format_context->bit_rate / 8);
       int64_t until = INT64_MAX;
@@ -2214,7 +2215,7 @@ public:
       for (int64_t back = 0;; back = max(second, back * 2)) {
         const int64_t from = max(start, target - back);
         if (const int ret = av_seek_frame(input_format_context, video_stream_index, from, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
-        const bool look = back || (format == "avi" && av_index_search_timestamp(stream, target, AVSEEK_FLAG_ANY) < 0);
+        const bool look = back || (!strcmp(input_format_context->iformat->name, "avi") && av_index_search_timestamp(stream, target, AVSEEK_FLAG_ANY) < 0);
         if (const int ret = keep_keyframe(target, look)) return min(ret, 0);
         if (from == start) break;
       }

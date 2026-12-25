@@ -117,6 +117,21 @@ const fieldCodedH264 = (seconds) => {
   return Buffer.concat(units)
 }
 
+/** VC-1 of 16x16, which ffmpeg cannot write: 10 pictures a second and a keyframe every 2 s, each of another gray. The others show it again. */
+const grayVc1 = (seconds, from = 0) => Buffer.concat(Array.from({ length: seconds * 10 }, (_, i) => {
+  const picture = from + i
+  const unit = (type, bits) => [0, 0, 1, type, ...`${bits}1`.match(/.{1,8}/g).map((byte) => parseInt(byte.padEnd(8, '0'), 2))]
+  // no part of it has bits to code but the first block: how far its gray is from the middle
+  const gray = ['010', '00010', '000010', '001010', '001110'][picture / 20 % 5]
+  return Buffer.from(picture % 20
+    ? unit(0x0d, '0001001' + '1' + '1010' + '0' + '0000' + '00')
+    : [
+        ...unit(0x0f, '11' + '000' + '01' + '000000000' + '000000000111'.repeat(2) + '00001' + '000'),
+        ...unit(0x0e, '01' + '0'.repeat(14)),
+        ...unit(0x0d, '1100' + '01001' + '00100' + '000' + '1' + gray + '111' + '0000'),
+      ])
+}))
+
 /** Each second of a song begins with a beep of 0.1 s, and its pitch says which second: 400 Hz for the first, 100 more for each after it. */
 const beepPitch = (second) => 400 + 100 * second
 const BEEPS = ['-f', 'lavfi', '-i', "aevalsrc='0.5*sin(2*PI*(400+100*floor(t))*t)*lt(mod(t,1),0.1)':s=48000"]
@@ -645,6 +660,24 @@ export const FIXTURES = [
     seconds: 20,
     inputs: inputs(undefined, 25),
     args: ['-filter:v', colourByTime, '-g', '25', '-bf', '2', '-sc_threshold', '1000000000', '-c:v', 'mpeg2video', '-q:v', '6', '-pix_fmt', 'yuv420p', '-c:a', 'mp2', '-f', 'vob'],
+  },
+  {
+    name: 'vc1.ts',
+    why: 'after a jump FFmpeg took pictures of VC-1 for keyframes that are none, and here the first two have the same decode time',
+    seconds: 20,
+    stream: grayVc1,
+    inputs: ['-f', 'vc1', '-framerate', '10'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'copy'],
+  },
+  {
+    name: 'vc1-cut.ts',
+    why: 'begins between two keyframes, as recordings do. The first one is at 1 s',
+    seconds: 4,
+    stream: (seconds) => grayVc1(seconds, 10),
+    inputs: ['-f', 'vc1', '-framerate', '10'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'copy'],
   },
   {
     name: 'clock-again.ts',
