@@ -66,6 +66,9 @@ export type ReadVideoResult = {
   cancelled: boolean
   generation: number
   backpressure: boolean
+  /** Where the newest packet of the picture lies in the film, in seconds, and in the file, in bytes. */
+  pts: number
+  offset: number
 }
 
 type FrameInfo = Omit<DecodedVideoFrame, 'y' | 'u' | 'v' | 'yStride' | 'uStride' | 'vStride'>

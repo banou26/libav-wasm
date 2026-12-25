@@ -747,6 +747,28 @@ for (const [name, first, every] of [['raw.264', 0, 100], ['raw.hevc', 80, 40]]) 
   })
 }
 
+test('a read of pictures says how far it is into the film and into the file, from which follows the length of one that names none', async ({ page }) => {
+  const { keyframe, reads, back } = await page.evaluate(async () => {
+    const bytes = new Uint8Array(await (await fetch('/media?name=raw.264')).arrayBuffer())
+    const film = await window.harness.software('raw.264')
+    const read = async () => { const { pts, offset, finished } = await film.readVideo(); return { pts, offset, finished } }
+    try {
+      await film.init()
+      const reads = [await read()]
+      while (!reads.at(-1).finished) reads.push(await read())
+      await film.seek(0)
+      // the parameters come before each keyframe, and the second one is at 2 s
+      return { keyframe: bytes.findLastIndex((byte, i) => byte === 0x67 && bytes[i - 1] === 1 && !bytes[i - 2] && !bytes[i - 3]), reads, back: await read() }
+    } finally { await film.destroy() }
+  })
+  const { offset } = reads.find(({ pts }) => pts >= 2)
+  expect(keyframe - offset).toBeGreaterThanOrEqual(3)
+  expect(keyframe - offset).toBeLessThanOrEqual(4)
+  expect(reads.at(-1).pts).toBeCloseTo(2.9, 3)
+  expect(back.pts).toBeLessThan(1)
+  expect(back.offset).toBeLessThan(offset)
+})
+
 test('a film whose picture no decoder here knows names its format', async ({ page }) => {
   const message = await page.evaluate(() => window.harness.follow('animation.mov', {}).then(() => 'no error at all', String))
   expect(message).toContain('No decodable video track: qtrle')

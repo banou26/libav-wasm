@@ -126,6 +126,8 @@ const afterSeek = await session.seek(90) // seconds in both modes
   Plane strides are bytes. Each tightly packed Y, U and V array owns its buffer. Read 10-bit
   samples as little-endian unsigned 16-bit values. Frame metadata overrides the probe: a broadcast goes from
   4:3 to 16:9 and back, and its `sarNum` and `sarDen` with it.
+- `pts` and `offset` say where the newest packet of the picture lies, in seconds and in bytes. A silent film that names
+  no length, as browsers record a screen, is about `pts * length / offset` seconds long. With sound `read()` tells it.
 - `fromMs` keeps the pictures with a sound that runs on by itself: pass the time it has reached with
   every call. A decoder that is behind leaves out the pictures no other one needs. When the picture of
   that time would still come more than 300 ms late, it goes on from a keyframe if that is sooner, which can

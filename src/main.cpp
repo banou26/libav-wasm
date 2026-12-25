@@ -297,8 +297,9 @@ public:
   double earlier_ms = 0;
   /** Whether the decoder went on from a keyframe and has handed out no picture since. */
   bool jumped = false;
-  /** The latest time among the video packets read since the last seek. */
+  /** The latest time among the video packets read since the last seek, and the latest place in the file. */
   double newest_ms = -INFINITY;
+  double newest_pos = 0;
   /** The milliseconds of work for a late packet, and how much further in the film a packet is, on average. */
   double cost = 0;
   double step = 40;
@@ -2067,6 +2068,7 @@ public:
           // The packets of a film without a frame rate, as browsers record, all say that they last a millisecond.
           if (newest_ms > -INFINITY) step += (max(0.0, time - newest_ms) - step) / 64;
           newest_ms = max(newest_ms, time);
+          newest_pos = max<double>(newest_pos, pkt->pos);
         }
         // Half a picture. Only the first half has a time in many recordings, and without it the decoder takes the other half for
         // one of the next picture.
@@ -2399,6 +2401,7 @@ public:
     demux_eof = false;
     jumped = false;
     newest_ms = -INFINITY;
+    newest_pos = 0;
     next_frame_ms = 0;
     if (video_frame) av_frame_unref(video_frame);
     av_frame_free(&earlier_frame);
@@ -2612,6 +2615,8 @@ public:
     result.set("cancelled", ret == AVERROR_EXIT);
     result.set("backpressure", ret == AVERROR(ENOBUFS));
     result.set("generation", generation);
+    result.set("pts", max(0.0, newest_ms / 1000));
+    result.set("offset", newest_pos);
     return result;
   }
 
