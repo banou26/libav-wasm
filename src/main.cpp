@@ -290,8 +290,11 @@ public:
   Colours container_colours;
   unsigned generation = 0;
   AVFrame* video_frame = nullptr;
-  /** Pictures before this are not handed out: the target of the last seek, or the keyframe the decoder went on from. */
+  /** Pictures before this are not handed out: the target of the last seek, or the keyframe the decoder went on from. 0 once one came. */
   double seek_ms = 0;
+  /** The last picture before the target of a seek. It is on there when the next one comes later or none does. */
+  AVFrame* earlier_frame = nullptr;
+  double earlier_ms = 0;
   /** Whether the decoder went on from a keyframe and has handed out no picture since. */
   bool jumped = false;
   /** The latest time among the video packets read since the last seek. */
@@ -2261,7 +2264,7 @@ public:
   int catch_up(double from_ms, double started) {
     auto& queue = video_packets.packets;
     int ret = 0;
-    // up to a seek target as well, since only the end of the film tells that it lies behind the last picture
+    // up to a seek target as well, since what lies before it is left out only where a later one is known
     while (newest_ms < max(from_ms, seek_ms) && (ret = queue_packet()) >= 0);
     double behind = queue.empty() ? 0 : from_ms - packet_ms(queue.front().get());
     // milliseconds of work for a millisecond of film
@@ -2289,11 +2292,10 @@ public:
       while (dropped--) Packet(video_packets.pop());
       flush_video_decoder();
       av_frame_unref(video_frame);
+      av_frame_free(&earlier_frame);
       seek_ms = max(seek_ms, packet_ms(queue.front().get()));
       jumped = true;
     }
-    // nothing comes after the last picture, which a seek past it would leave out
-    if (demux_eof) seek_ms = min(seek_ms, newest_ms);
     return ret == AVERROR_EOF || ret == AVERROR(ENOBUFS) ? 0 : min(ret, 0);
   }
 
@@ -2328,6 +2330,7 @@ public:
     newest_ms = -INFINITY;
     next_frame_ms = 0;
     if (video_frame) av_frame_unref(video_frame);
+    av_frame_free(&earlier_frame);
     if (video_decoder_avcc) {
       flush_video_decoder();
       // the HEVC decoder keeps the pictures it had ready
@@ -2453,12 +2456,31 @@ public:
     bool spent = false;
     int ret = following ? catch_up(from_ms, started) : 0;
     if (ret < 0 && ret != AVERROR_EXIT) throw runtime_error(ffmpegErrStr(ret));
-    for (int count = 0; count < max_frames && ret >= 0;) {
+    int count = 0;
+    const auto lasts = [&](const AVFrame* f) { return f->duration > 0 ? f->duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0; };
+    /** Returns whether the reader takes no more. */
+    const auto hand_out = [&](const AVFrame* f, double pts_ms) {
+      val info = video_format(f);
+      info.set("ptsMs", pts_ms);
+      info.set("durationMs", lasts(f));
+      info.set("generation", generation);
+      info.set("afterGap", exchange(jumped, false));
+      ++count;
+      // The callback copies the visible rows synchronously before unref or
+      // the next allocation can invalidate a view into the growing wasm heap.
+      return emit(info, uintptr_t(f->data[0]), uintptr_t(f->data[1]), uintptr_t(f->data[2]),
+                  f->linesize[0], f->linesize[1], f->linesize[2]).as<bool>();
+    };
+    while (count < max_frames && ret >= 0) {
       // A frame held at the exclusive time limit is already out of the decoder.
       if (!video_frame->data[0]) {
         ret = avcodec_receive_frame(video_decoder_avcc, video_frame);
         if (ret == AVERROR_EOF && refusals >= 0) throw runtime_error("Video packet: " + ffmpegErrStr(AVERROR_INVALIDDATA));
-        if (ret == AVERROR_EOF) break;
+        if (ret == AVERROR_EOF) {
+          if (earlier_frame) hand_out(earlier_frame, earlier_ms);
+          av_frame_free(&earlier_frame);
+          break;
+        }
         if (ret == AVERROR(EAGAIN)) {
           if (spent) { ret = 0; break; }
           AVPacket* pkt = nullptr;
@@ -2466,9 +2488,12 @@ public:
           if (ret == AVERROR_EXIT || ret == AVERROR(ENOBUFS)) break;
           if (ret < 0 && ret != AVERROR_EOF) throw runtime_error(ffmpegErrStr(ret));
           const double before = emscripten_get_now();
-          // Once the next one is due. The newest one may be the last of the film.
-          const bool late = following && pkt &&
-            packet_ms(pkt) + step + 0.001 < max(seek_ms, min(newest_ms, from_ms + before - started));
+          // Once a later one is due. Pictures can be seconds apart.
+          const double due = seek_ms > 0 ? seek_ms : from_ms + before - started, time = pkt ? packet_ms(pkt) : INFINITY;
+          const auto& queue = video_packets.packets;
+          const bool late = following && time < due && any_of(queue.begin(), queue.end(), [&](const Packet& next) {
+            return packet_ms(next.get()) > time && packet_ms(next.get()) <= due;
+          });
           video_decoder_avcc->skip_frame = late && !keep_all ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
           // A null packet at input EOF starts the drain. Keep receiving across
           // batch boundaries until the decoder itself returns EOF.
@@ -2488,30 +2513,28 @@ public:
         refusals = INT_MIN;
         make_drawable(video_frame);
       }
-      const auto* f = video_frame;
-      double pts_ms = f->best_effort_timestamp == AV_NOPTS_VALUE
-        ? next_frame_ms : content_seconds(f->best_effort_timestamp, base) * 1000;
-      double duration_ms = f->duration > 0 ? f->duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0;
+      const double pts_ms = video_frame->best_effort_timestamp == AV_NOPTS_VALUE
+        ? next_frame_ms : content_seconds(video_frame->best_effort_timestamp, base) * 1000;
+      bool full = false;
+      // Matroska rounds to a millisecond, so this one can be the one of that time
+      if (earlier_frame && pts_ms > seek_ms + 1) {
+        full = hand_out(earlier_frame, earlier_ms);
+        av_frame_free(&earlier_frame);
+        if (full) break;
+        continue;
+      }
       if (pts_ms >= until_ms) break;
-      next_frame_ms = pts_ms + duration_ms;
+      next_frame_ms = pts_ms + lasts(video_frame);
+      av_frame_free(&earlier_frame);
       if (pts_ms + 0.001 >= seek_ms) {
-        val info = video_format(f);
-        info.set("ptsMs", pts_ms);
-        info.set("durationMs", duration_ms);
-        info.set("generation", generation);
-        info.set("afterGap", jumped);
-        jumped = false;
-        // The callback copies the visible rows synchronously before unref or
-        // the next allocation can invalidate a view into the growing wasm heap.
-        bool full = emit(info, uintptr_t(f->data[0]), uintptr_t(f->data[1]), uintptr_t(f->data[2]),
-                         f->linesize[0], f->linesize[1], f->linesize[2]).as<bool>();
-        ++count;
-        if (full) {
-          av_frame_unref(video_frame);
-          break;
-        }
+        seek_ms = 0;
+        full = hand_out(video_frame, pts_ms);
+      } else if (pts_ms >= 0) {
+        earlier_frame = av_frame_clone(video_frame);
+        earlier_ms = pts_ms;
       }
       av_frame_unref(video_frame);
+      if (full) break;
     }
     read_data_function = val::undefined();
     val result = val::object();
@@ -3594,11 +3617,13 @@ public:
 
     // the seconds-to-time_base conversion was previously a bare millisecond value, correct only for matroska
     AVStream* stream = input_format_context->streams[song() ? audio_index : video_stream_index];
-    // same content-clock to input-clock conversion as seek_to_keyframe; see the note there
-    int64_t seek_target = offset_in(stream->time_base) + av_rescale_q(
-      timestamp * AV_TIME_BASE,
+    // same content-clock to input-clock conversion as seek_to_keyframe; see the note there. In an AVI a unit is as long as a picture, so down
+    // to the one that is on
+    int64_t seek_target = offset_in(stream->time_base) + av_rescale_q_rnd(
+      timestamp * AV_TIME_BASE + 1,
       AV_TIME_BASE_Q,
-      stream->time_base
+      stream->time_base,
+      AV_ROUND_DOWN
     );
 
     forget_failed_read();
@@ -3663,6 +3688,7 @@ public:
   void destroy() {
     av_packet_free(&packet);
     av_frame_free(&video_frame);
+    av_frame_free(&earlier_frame);
     destroy_streams();
     destroy_text_subtitle_decoders();
     destroy_input();

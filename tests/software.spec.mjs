@@ -246,7 +246,7 @@ for (const [name, targets, luma] of [
     }, { name, targets })
     samples.forEach(({ pts, gen, y, boxes }, i) => {
       expect(gen).toEqual([i + 1, i + 1, i + 1])
-      expect(pts).toBe(targets[i] + 50)
+      expect(pts).toBe(targets[i] - 50)
       expect(Math.abs(y - luma[i])).toBeLessThanOrEqual(3)
       expect(boxes).toContain('moof')
       expect(boxes).not.toContain('moov')
@@ -437,7 +437,7 @@ test('video-only playback seeks out of decoder EOF with no audio muxer', async (
       return [end.finished, seek.data.byteLength, f.generation, Math.round(f.ptsMs)]
     } finally { await r.destroy() }
   })
-  expect(result).toEqual([true, 0, 1, 1280])
+  expect(result).toEqual([true, 0, 1, 1240])
 })
 
 test('a refused AAC layout uses the stereo transcoder through its final fragment', async ({ page }) => {
@@ -520,9 +520,10 @@ test('a picture that only another temporal layer needs is not left out', async (
 })
 
 test('a decoder far behind the sound goes on from a keyframe, and a fast one decodes through', async ({ page }) => {
-  const [passed, next, ...through] = await page.evaluate(() => Promise.all([
+  const [passed, next, sought, ...through] = await page.evaluate(() => Promise.all([
     window.harness.follow('hevc10-opengop-aac.mkv', { from: 5200, tick: 50, first: true }),
     window.harness.follow('h264-bframes-aac.mkv', { from: 3000, pass: 100, tick: 50, first: true }),
+    window.harness.follow('scenes.avi', { seek: 3.6, from: 3600, pass: 600, tick: 6, first: true }),
     window.harness.follow('h264-bframes-aac.mkv', { from: 3000, first: true }),
     window.harness.follow('no-frame-rate.webm', { from: 3000, tick: 3, first: true }),
   ].map(async run => (await run).pictures)))
@@ -533,9 +534,11 @@ test('a decoder far behind the sound goes on from a keyframe, and a fast one dec
   expect(next.at(-1).ptsMs).toBe(10010)
   expect(next.at(-1).call).toBeLessThan(40)
   for (const pictures of through) expect(pictures.find(({ ptsMs }) => ptsMs >= 3000).ptsMs).toBeLessThan(3500)
+  // on the way to the target of a jump as well, and none of those it had decoded there comes
+  expect(sought[0].ptsMs).toBe(8200)
   // a picture says when others are missing before it
-  expect([passed, next, ...through].map(pictures => pictures.filter(({ afterGap }) => afterGap).map(({ ptsMs }) => ptsMs)))
-    .toEqual([[5000], [10010], [], []])
+  expect([passed, next, sought, ...through].map(pictures => pictures.filter(({ afterGap }) => afterGap).map(({ ptsMs }) => ptsMs)))
+    .toEqual([[5000], [10010], [8200], [], []])
 })
 
 test('a decoder that looks for a keyframe lets the sound be read in between', async ({ page }) => {
@@ -582,28 +585,38 @@ test('a decoder behind the sound leaves out the pictures no other one needs', as
   expect(pictures.filter(({ ptsMs }) => ptsMs < 4400).length).toBeLessThan(20)
 })
 
-test('a seek to the very time of a picture hands out that one, also when no other one needs it', async ({ page }) => {
+test('the first picture after a seek is the one that is on there, also when no other one needs it', async ({ page }) => {
   const first = await page.evaluate(() => Promise.all([
     // the time as a player may have worked it out, further by the smallest step there is, and no sound that has passed it
-    { seek: 0.125 + 2 ** -55, from: -1e9 },
+    ['h264-bframes-aac.mkv', { seek: 0.125 + 2 ** -55, from: -1e9 }],
     // a sound that is there too, and goes on
-    { seek: 0.125, from: 125, tick: 0.3 },
-  ].map(async options => (await window.harness.follow('h264-bframes-aac.mkv', { ...options, first: true })).pictures[0].ptsMs)))
-  expect(first).toEqual([125, 125])
+    ['h264-bframes-aac.mkv', { seek: 0.125, from: 125, tick: 0.3 }],
+    // the next one comes 4 s later
+    ['slides.mkv', { seek: 7.9, from: 7900 }],
+    // more of them are due by the time that a decoder this slow gets there
+    ['h264-unneeded.mkv', { seek: 2.987, from: 2987, pass: 200, tick: 1 }],
+    // an AVI counts in pictures, and the next one is a keyframe
+    ['divx3.avi', { seek: 4.07 }],
+  ].map(async ([name, options]) => (await window.harness.follow(name, { ...options, first: true })).pictures[0].ptsMs)))
+  expect(first).toEqual([125, 125, 4000, 2958, 4000])
 })
 
 test('a seek back hands out no picture that was decoded before it', async ({ page }) => {
-  const times = await page.evaluate(async () => {
-    const r = await window.harness.software('hevc10-opengop-aac.mkv')
+  const times = await page.evaluate(() => Promise.all([
+    // the decoder has the last picture ready, too
+    ['hevc10-opengop-aac.mkv', 3.02, async r => { for (let time = 0; time < 9900;) time = (await r.readVideo({ maxFrames: 1 })).frames[0].ptsMs }],
+    // it is on its way to 5 s, and the first picture of the film comes at 1.5 s
+    ['cut-start.mp4', 0, async r => { await r.seek(5); await r.readVideo({ untilMs: 4500 }) }],
+  ].map(async ([name, back, show]) => {
+    const r = await window.harness.software(name)
     try {
       await r.init()
-      // the decoder has the last picture ready, too
-      for (let time = 0; time < 9900;) time = (await r.readVideo({ maxFrames: 1 })).frames[0].ptsMs
-      await r.seek(3.02)
+      await show(r)
+      await r.seek(back)
       return (await r.readVideo({ maxFrames: 2 })).frames.map(({ ptsMs }) => Math.round(ptsMs))
     } finally { await r.destroy() }
-  })
-  expect(times).toEqual([3042, 3083])
+  })))
+  expect(times).toEqual([[3000, 3042], [1500, 1600]])
 })
 
 test('a jump to a picture that needs others shows the same, whatever was shown before', async ({ page }) => {
@@ -671,7 +684,7 @@ for (const [name, bytes] of [['real.rm', 2], ['rv20.rm', 10]]) {
 test('a jump in a film of RealPlayer leads to its first picture, to its last and to any between them', async ({ page }) => {
   const [first, last] = await page.evaluate(() => Promise.all([0, 59.75].map(async seek => (await window.harness.follow('real.rm', { seek })).pictures.map(({ ptsMs }) => ptsMs))))
   expect(first).toEqual(Array.from({ length: 600 }, (_, i) => i * 100))
-  expect(last).toEqual([59_800, 59_900])
+  expect(last).toEqual([59_700, 59_800, 59_900])
 
   // it depends on what lies there, so many
   const places = Array.from({ length: 85 }, (_, i) => 500 + i * 700)
@@ -681,7 +694,7 @@ test('a jump in a film of RealPlayer leads to its first picture, to its last and
     try {
       await film.init()
       for (const place of places) {
-        await film.seek(place / 1000 - 0.05)
+        await film.seek(place / 1000 + 0.05)
         found.push(Math.round((await film.readVideo({ maxFrames: 1 })).frames[0].ptsMs))
       }
     } finally { await film.destroy() }
@@ -757,7 +770,7 @@ test('the last picture comes even when the sound goes on after it, also after a 
   expect(end.at(-1)).toBe(19978)
   expect(sought).toEqual([19978])
   expect(paused).toEqual([19978])
-  expect(plain).toEqual([])
+  expect(plain).toEqual([19978])
 })
 
 test('a damaged film ends with its error for a decoder that follows the sound too', { tag: '@both' }, async ({ page }) => {

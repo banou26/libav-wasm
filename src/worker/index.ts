@@ -48,13 +48,14 @@ export type DecodedVideoFrame = VideoFormat & {
 }
 
 /**
- * Read up to maxFrames (default 1) before the exclusive content time untilMs.
+ * Read up to maxFrames (default 1) before the exclusive content time untilMs. The first after a seek is the one that is on at
+ * its target, which can have come long before it.
  *
  * fromMs is the time the sound has reached, for a reader whose pictures follow it. A decoder that is behind leaves out the
  * pictures no other one needs. When the picture of that time would still come more than 300 ms late, it goes on from a
  * keyframe if that is sooner, which can be one after fromMs. The pictures it decodes on its way to the sound come too, so
- * the one to draw is the last that is due. After a seek past the last picture of the film that one comes. Such a read ends
- * after about 40 ms of work, with the pictures it has by then, so an empty batch means to ask again.
+ * the one to draw is the last that is due. Such a read ends after about 40 ms of work, with the pictures it has by then, so an
+ * empty batch means to ask again.
  */
 export type ReadVideoOptions = { maxFrames?: number, untilMs?: number, fromMs?: number }
 
