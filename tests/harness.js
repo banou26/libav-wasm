@@ -1,15 +1,16 @@
 import { makeRemuxer, makeThumbnailer, supportedAudioCodecs } from '/build/index.js'
 
-/** `end` leaves out what comes after that many bytes, as in a download that is not finished */
-const sourceFor = async (name, end = Infinity) => {
+/** `end` leaves out what comes after that many bytes, as in a download that is not finished, and `behind` is how many zeros lie behind the film. */
+const sourceFor = async (name, end = Infinity, behind = 0) => {
   const { length } = await (await fetch(`/size?name=${encodeURIComponent(name)}`)).json()
   const read = async (offset, size) => {
+    if (offset >= length) return new ArrayBuffer(Math.max(0, Math.min(size, length + behind - offset)))
     const res = await fetch(`/media?name=${encodeURIComponent(name)}`, {
       headers: { range: `bytes=${offset}-${Math.min(offset + size, end) - 1}` },
     })
     return res.arrayBuffer()
   }
-  return { length: Math.min(length, end), read }
+  return { length: Math.min(length, end) + behind, read }
 }
 
 // `?nojspi=1` swaps the DEFAULT worker for the shim that blanks WebAssembly.Suspending; see playwright.config.mjs
@@ -246,9 +247,11 @@ window.harness = {
    * the start of the file, or from a seek to `target`, over that call and `reads` more. `track` is another sound for that seek,
    * and `via` a place to go to first.
    */
-  async timeline(name, { via, target, reads = 2, audioCodecs, video, end, track } = {}) {
+  async timeline(name, { via, target, reads = 2, audioCodecs, video, end, track, bufferSize } = {}) {
     const { length, read } = await sourceFor(name, end)
-    const remuxer = await makeRemuxer({ ...common(length, read), ...(audioCodecs ? { audioCodecs } : {}), ...(video ? { video } : {}) })
+    const remuxer = await makeRemuxer({
+      ...common(length, read), ...(audioCodecs ? { audioCodecs } : {}), ...(video ? { video } : {}), ...(bufferSize ? { bufferSize } : {}),
+    })
     try {
       const init = await remuxer.init()
       const state = { tracks: new Map(), defaults: new Map(), editLists: 0, samples: { video: [], audio: [] }, videoFragments: [] }
@@ -614,14 +617,17 @@ window.harness = {
   },
 
   /** `times` are those of all keyframes in the list if left out. With `lost` the source fails for the first of them. */
-  async thumbnails(name, times, { workerUrl, viaRemuxer = false, row, lost = false } = {}) {
+  async thumbnails(name, times, { workerUrl, viaRemuxer = false, row, lost = false, bufferSize } = {}) {
     const { length, read } = await sourceFor(name)
     const make = viaRemuxer ? makeRemuxer : makeThumbnailer
     let failing = false
-    const instance = await make(common(length, async (offset, size) => {
-      if (failing) throw new Error('lost')
-      return read(offset, size)
-    }, workerUrl))
+    const instance = await make({
+      ...common(length, async (offset, size) => {
+        if (failing) throw new Error('lost')
+        return read(offset, size)
+      }, workerUrl),
+      ...(bufferSize ? { bufferSize } : {}),
+    })
     try {
       const meta = await instance.init()
       const shots = []
@@ -643,8 +649,8 @@ window.harness = {
     } finally { await instance.destroy() }
   },
 
-  async seek(name, targets, { bufferSize, workerUrl, reads = 0, audioCodecs } = {}) {
-    const { length, read } = await sourceFor(name)
+  async seek(name, targets, { bufferSize, workerUrl, reads = 0, audioCodecs, behind } = {}) {
+    const { length, read } = await sourceFor(name, undefined, behind)
     // where each seek read from, so a test can assert what a seek does NOT have to fetch
     let offsets = null
     const traced = (offset, size) => { if (offsets) offsets.push(offset); return read(offset, size) }

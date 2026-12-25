@@ -1,10 +1,13 @@
 An MP4 in fragments without a list of them (a recording, joined pieces of a stream) was read from end to end before its first
 picture. Now it opens with its first fragment and the last ones, which say how long it is, and a jump looks for the fragment it
-needs. Only where fragments say when they begin and come before their samples, as nearly all do. Still the case in FFmpeg 9.1.
+needs. Only where fragments say when they begin and come before their samples, as nearly all do, and a small film is still read
+whole. Still the case in FFmpeg 9.1.
 
 A jump in fragments went by what an edit list cuts from the start in place of how much later pictures are shown than decoded. So
 some led to the keyframe behind a place, and in a trimmed film to one far before it. With a list, others ended a fragment too
 early: the fragment that was read for the sound pushed the pictures on.
+
+A film ended for good at a damaged fragment, and goes on with the next one now.
 
 --- a/libavformat/isom.h
 +++ b/libavformat/isom.h
@@ -16,13 +19,14 @@ early: the fragment that was read for the sound pushed the pictures on.
      int headers_read;
      int current;
      int nb_stream_info;
-@@ -324,6 +325,9 @@
+@@ -324,6 +325,10 @@
      int ignore_chapters;
      int seek_individually;
      int64_t next_root_atom; ///< offset of the next root atom
-+    int64_t known_from;     ///< the first and the last fragment of a jump, 0 without. Everything between them was read
-+    int64_t known_to;
++    int64_t jump_from;      ///< the first and the last sample in the file that the streams go on with after a jump
++    int64_t jump_to;
 +    int find_fragments;     ///< those of this film can be found without reading all before them
++    int fragments_read;     ///< how many were
      int export_all;
      int export_xmp;
      int *bitrates;          ///< bitrates read before streams creation
@@ -48,7 +52,7 @@ early: the fragment that was read for the sound pushed the pictures on.
      // Set by mov_read_tfhd(). mov_read_trun() will reject files missing tfhd.
      c->fragment.found_tfhd = 0;
  
-@@ -1778,7 +1784,41 @@
+@@ -1778,7 +1784,42 @@
      c->fragment.moof_offset = c->fragment.implicit_offset = avio_tell(pb) - 8;
      av_log(c->fc, AV_LOG_TRACE, "moof offset %"PRIx64"\n", c->fragment.moof_offset);
      c->frag_index.current = update_frag_index(c, c->fragment.moof_offset);
@@ -69,6 +73,7 @@ early: the fragment that was read for the sound pushed the pictures on.
 +    ret = avio_read(pb, boxes, atom.size);
 +    if (ret == atom.size) {
 +        item->headers_read = 1;
++        c->fragments_read++;
 +        ffio_init_read_context(&memory, boxes, atom.size);
 +        ret = mov_read_default(c, &memory.pub, atom);
 +        /* what a damaged one lists is there */
@@ -91,7 +96,7 @@ early: the fragment that was read for the sound pushed the pictures on.
  }
  
  static void mov_metadata_creation_time(MOVContext *c, AVIOContext *pb, AVDictionary **metadata, int version)
-@@ -5845,6 +5885,10 @@
+@@ -5845,6 +5886,10 @@
          if (prev_dts >= dts)
              index_entry_flags |= AVINDEX_DISCARD_FRAME;
  
@@ -102,7 +107,7 @@ early: the fragment that was read for the sound pushed the pictures on.
          sti->index_entries[index_entry_pos].pos   = offset;
          sti->index_entries[index_entry_pos].timestamp = dts;
          sti->index_entries[index_entry_pos].size  = sample_size;
-@@ -5859,10 +5903,6 @@
+@@ -5859,10 +5904,6 @@
                  "size %u, distance %d, keyframe %d\n", st->index,
                  index_entry_pos, offset, dts, sample_size, distance, keyframe);
          distance++;
@@ -113,25 +118,26 @@ early: the fragment that was read for the sound pushed the pictures on.
          dts += sample_duration;
          offset += sample_size;
          sc->data_size += sample_size;
-@@ -6017,6 +6057,10 @@
-         offset += size;
+@@ -6018,6 +6059,10 @@
          pts += duration;
      }
-+
+ 
 +    /* one between the fragments lists only the next */
 +    if (c->fragment.moof_offset)
 +        return 0;
- 
++
      st->duration = sc->track_end = pts;
  
-@@ -9267,10 +9311,12 @@
+     sc->has_sidx = 1;
+@@ -9267,10 +9312,12 @@
                  return err;
              }
              if (c->found_moov && c->found_mdat && a.size <= INT64_MAX - start_pos &&
 -                ((!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete) ||
-+                ((!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete || c->find_fragments) ||
-                  start_pos + a.size == avio_size(pb))) {
+-                 start_pos + a.size == avio_size(pb))) {
 -                if (!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete)
++                ((!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete || c->find_fragments) ||
++                 start_pos + a.size == avio_size(pb))) {
 +                if (!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete || c->find_fragments)
                      c->next_root_atom = start_pos + a.size;
 +                if (c->frag_index.current >= 0 && c->frag_index.current < c->frag_index.nb_items)
@@ -139,7 +145,7 @@ early: the fragment that was read for the sound pushed the pictures on.
                  c->atom_depth --;
                  return 0;
              }
-@@ -10079,6 +10125,8 @@
+@@ -10079,6 +10126,8 @@
      return NULL;
  }
  
@@ -148,17 +154,40 @@ early: the fragment that was read for the sound pushed the pictures on.
  static int mov_read_header(AVFormatContext *s)
  {
      MOVContext *mov = s->priv_data;
-@@ -10372,6 +10420,9 @@
-         if (mov->frag_index.item[i].moof_offset <= mov->fragment.moof_offset)
-             mov->frag_index.item[i].headers_read = 1;
+@@ -10248,6 +10297,10 @@
+         stg->params.lcevc->lcevc_index = stg->nb_streams - 1;
+     }
  
 +    if (mov->next_root_atom && !mov->frag_index.complete && pb->seekable & AVIO_SEEKABLE_NORMAL && mov->find_fragments)
-+        return mov_read_last_fragments(s);
++        if ((err = mov_read_last_fragments(s)) < 0)
++            return err;
 +
+     for (i = 0; i < s->nb_streams; i++) {
+         AVStream *st = s->streams[i];
+         FFStream *const sti = ffstream(st);
+@@ -10368,10 +10421,6 @@
+     }
+     ff_configure_buffers_for_index(s, AV_TIME_BASE);
+ 
+-    for (i = 0; i < mov->frag_index.nb_items; i++)
+-        if (mov->frag_index.item[i].moof_offset <= mov->fragment.moof_offset)
+-            mov->frag_index.item[i].headers_read = 1;
+-
      return 0;
  }
  
-@@ -10434,23 +10485,184 @@
+@@ -10428,10 +10477,6 @@
+ 
+     if (index >= 0 && index < mov->frag_index.nb_items)
+         target = mov->frag_index.item[index].moof_offset;
+-    if (avio_seek(s->pb, target, SEEK_SET) != target) {
+-        av_log(mov->fc, AV_LOG_ERROR, "root atom offset 0x%"PRIx64": partial file\n", target);
+-        return AVERROR_INVALIDDATA;
+-    }
+ 
+     mov->next_root_atom = 0;
+     if (index < 0 || index >= mov->frag_index.nb_items)
+@@ -10440,23 +10485,231 @@
          mov->frag_index.item[index].moof_offset == target) {
          if (index + 1 < mov->frag_index.nb_items)
              mov->next_root_atom = mov->frag_index.item[index + 1].moof_offset;
@@ -173,14 +202,22 @@ early: the fragment that was read for the sound pushed the pictures on.
 +                return 0;
 +        }
      }
-+    mov->frag_index.current = -1;
  
++    mov->frag_index.current = -1;
      mov->found_mdat = 0;
  
-     ret = mov_read_default(mov, s->pb, (MOVAtom){ AV_RL32("root"), INT64_MAX });
+-    ret = mov_read_default(mov, s->pb, (MOVAtom){ AV_RL32("root"), INT64_MAX });
 -    if (ret < 0)
-+    if (ret >= 0 && avio_feof(s->pb))
-+        ret = s->pb->error ? s->pb->error : AVERROR_EOF;
++    if (target == avio_size(s->pb)) {
++        ret = AVERROR_EOF;
++    } else if (avio_seek(s->pb, target, SEEK_SET) == target) {
++        ret = mov_read_default(mov, s->pb, (MOVAtom){ AV_RL32("root"), INT64_MAX });
++        if (ret >= 0 && (avio_feof(s->pb) || !mov->found_mdat))
++            ret = s->pb->error ? s->pb->error : AVERROR_EOF;
++    } else {
++        av_log(mov->fc, AV_LOG_ERROR, "root atom offset 0x%"PRIx64": partial file\n", target);
++        ret = AVERROR_INVALIDDATA;
++    }
 +    if (ret < 0) {
 +        mov->next_root_atom = target;
          return ret;
@@ -196,33 +233,50 @@ early: the fragment that was read for the sound pushed the pictures on.
 + * A film in fragments without a list of them. Only those that were read are known, and any number can be missing between two of them.
 + */
 +
-+/* Finds the first moof that begins between two places, by the mfhd at its head. */
++/* Finds the first moof that begins between two places, by the mfhd at its head. In reads of up to 1 MB, since it is mostly near. */
 +static int64_t mov_find_moof(AVIOContext *pb, int64_t from, int64_t to)
 +{
++    const int size = pb->buffer_size;
++    int64_t found = -1;
 +    uint64_t next = 0;
 +    uint32_t type = 0;
 +
-+    if (avio_seek(pb, from, SEEK_SET) == from)
-+        for (int64_t at = from - 15; at < to && !avio_feof(pb); at++) {
++    to = FFMIN(to, avio_size(pb) - 15);
++    pb->buffer_size = FFMIN(size, 1 << 20);
++    if (from < to && avio_seek(pb, from, SEEK_SET) == from)
++        for (int64_t at = from - 15; at < to && found < 0 && !avio_feof(pb); at++) {
 +            type = type << 8 | next >> 56;
 +            next = next << 8 | avio_r8(pb);
 +            if (at >= from && type == MKBETAG('m','o','o','f') && next == (16ULL << 32 | MKBETAG('m','f','h','d')))
-+                return at;
++                found = at;
 +        }
-+    return -1;
++    pb->buffer_size = size;
++    return found;
++}
++
++/* Where the first fragments end, or all: what lies behind the last one was looked through when the film was opened. */
++static int64_t mov_fragments_end(const MOVFragmentIndex *all, int count)
++{
++    int64_t end = 0;
++
++    while (!end && count--)
++        end = all->item[count].end_offset;
++    return end;
 +}
 +
 +/* When a fragment that was read begins, and when the first of its streams ends there, in microseconds. */
 +static int mov_fragment_times(AVFormatContext *s, int64_t place, int64_t *start, int64_t *end)
 +{
 +    MOVFragmentIndex *all = &((MOVContext *)s->priv_data)->frag_index;
-+    const MOVFragmentIndexItem *item = &all->item[search_frag_moof_offset(all, place)];
++    const int index = search_frag_moof_offset(all, place);
++    const MOVFragmentIndexItem *item = index < all->nb_items && all->item[index].moof_offset == place ? &all->item[index] : NULL;
 +
 +    *start = *end = INT64_MAX;
-+    for (int i = 0; item->headers_read && item->end_offset && i < item->nb_stream_info; i++) {
++    for (int i = 0; item && item->headers_read && item->end_offset && i < item->nb_stream_info; i++) {
 +        const MOVFragmentStreamInfo *info = &item->stream_info[i];
 +        const AVRational base = s->streams[i]->time_base;
-+        if (info->tfdt_dts == AV_NOPTS_VALUE)
++        /* without samples it may say 0, as in what Chrome records */
++        if (info->tfdt_dts == AV_NOPTS_VALUE || info->index_entry < 0)
 +            continue;
 +        *start = FFMIN(*start, av_rescale_q(info->tfdt_dts, base, AV_TIME_BASE_Q));
 +        *end = FFMIN(*end, av_rescale_q(info->next_trun_dts == AV_NOPTS_VALUE ? info->tfdt_dts : info->next_trun_dts, base, AV_TIME_BASE_Q));
@@ -230,21 +284,54 @@ early: the fragment that was read for the sound pushed the pictures on.
 +    return *start < INT64_MAX;
 +}
 +
-+/* Reads the last fragments, which say how long the film is, or all of them where none can be found there. */
++/* Reads the fragments that follow each other from one on, up to a place or to a damaged one. */
++static int mov_read_fragments(AVFormatContext *s, int64_t from, int64_t to)
++{
++    MOVContext *mov = s->priv_data;
++
++    while (from && from <= to && mov_switch_root(s, from, -1) >= 0)
++        from = mov->next_root_atom;
++    return s->pb->error;
++}
++
++/* Reads the first fragment that begins between two places and says when it does. Damaged ones do not. */
++static int64_t mov_read_fragment_from(AVFormatContext *s, int64_t from, int64_t to)
++{
++    int64_t start, end;
++
++    while ((from = mov_find_moof(s->pb, from, to)) >= 0 && !(mov_switch_root(s, from, -1) >= 0 && mov_fragment_times(s, from, &start, &end)))
++        from++;
++    return from;
++}
++
++/* Reads the fragments that begin in the last bytes before a place, or in more of them until one does. As many as the one behind it has:
++ * the film can be much denser there than elsewhere. */
++static int mov_read_fragments_before(AVFormatContext *s, int64_t to, int64_t most)
++{
++    MOVContext *mov = s->priv_data;
++    const MOVFragmentIndex *all = &mov->frag_index;
++    const int next = search_frag_moof_offset(all, to);
++    const int64_t end = mov_fragments_end(all, next);
++    int64_t from, size = next < all->nb_items ? FFMAX(1 << 18, (all->item[next].end_offset - all->item[next].moof_offset) / 8 * 9) : 1 << 20;
++    int found = 0;
++
++    for (; to > end && !found && size <= most && !s->pb->error; to = from, size *= 2) {
++        from = FFMAX(end, to - size);
++        for (int64_t at = from; (at = mov_read_fragment_from(s, at, to)) >= 0; at = FFMAX(at + 1, mov->next_root_atom))
++            found = 1;
++    }
++    return found;
++}
++
++/* Reads the last fragments, which say how long the film is, or all of them: of a small film, which is as quick, and where the last 63 MB
++ * have none, since they are empty then. */
 +static int mov_read_last_fragments(AVFormatContext *s)
 +{
 +    MOVContext *mov = s->priv_data;
-+    const int64_t next = mov->next_root_atom;
-+    int found = 0;
++    const int64_t next = mov->next_root_atom, all = avio_size(s->pb);
 +
-+    for (int64_t to = avio_size(s->pb), size = 1 << 20; to > next && !found; size *= 2) {
-+        const int64_t from = FFMAX(next, to - size);
-+        for (int64_t at = from; (at = mov_find_moof(s->pb, at, to)) >= 0; at = FFMAX(at + 1, mov->next_root_atom))
-+            found |= mov_switch_root(s, at, -1) > 0;
-+        to = from;
-+    }
-+    mov->next_root_atom = next;
-+    while (!found && mov->next_root_atom && mov_switch_root(s, mov->next_root_atom, -1) > 0);
++    if (all - next <= 4LL * s->pb->buffer_size || !mov_read_fragments_before(s, all, 1 << 25))
++        mov_read_fragments(s, next, all);
 +    mov->next_root_atom = next;
 +    avio_seek(s->pb, next, SEEK_SET);
 +    return s->pb->error;
@@ -255,16 +342,17 @@ early: the fragment that was read for the sound pushed the pictures on.
 +{
 +    MOVContext *mov = s->priv_data;
 +    const MOVFragmentIndex *all = &mov->frag_index;
-+    int64_t limit = avio_size(s->pb);
 +
 +    for (int round = 0; ; round++) {
-+        int64_t start, end, low = -1, high = limit, low_start = 0, low_end = 0, high_start = 0, at, moof;
-+        for (int i = 0; i < all->nb_items && all->item[i].moof_offset < limit; i++) {
++        const int read = mov->fragments_read;
++        int64_t start, end, low = -1, high = mov_fragments_end(all, all->nb_items), low_start = 0, low_end = 0, high_start = 0, high_end = 0, at;
++        for (int i = 0; i < all->nb_items; i++) {
 +            if (!mov_fragment_times(s, all->item[i].moof_offset, &start, &end))
 +                continue;
 +            if (start > time && low >= 0) {
 +                high = all->item[i].moof_offset;
 +                high_start = start;
++                high_end = end;
 +                break;
 +            }
 +            *place = all->item[i].moof_offset;
@@ -274,34 +362,26 @@ early: the fragment that was read for the sound pushed the pictures on.
 +        }
 +        if (low < 0)
 +            return AVERROR_INVALIDDATA;
-+        if (time < low_end || low >= high)
++        /* only small boxes lie between fragments that follow each other */
++        if (time < low_end || low + 512 >= high)
 +            return 0;
 +
-+        /* a fragment too early, since the next one is taken from there on. In every other round the middle, for a film that is
++        /* a fragment too early, since the next one is taken from there on. Later the middle in every other round, for a film that is
 +         * much denser in some parts */
 +        at = low;
-+        if (round & 1)
++        if (round > 2 && round & 1)
 +            at += (high - low) / 2;
++        else if (high_end && high_start - time < high_end - high_start)
++            at = high;
 +        else if (high_start > low_end)
 +            at += av_rescale(high - low, FFMAX(0, time - low_end - (low_end - low_start)), high_start - low_end);
-+        for (int64_t to = high; (moof = mov_find_moof(s->pb, at, to)) < 0 && at > low; at = low + (at - low) / 2)
-+            to = at;
-+        if (moof >= 0)
-+            mov_switch_root(s, moof, -1);
-+        if (s->pb->error)
++        if (mov_read_fragment_from(s, at, high) < 0)
++            mov_read_fragments_before(s, at, INT64_MAX);
++        else /* and those behind it that have been loaded with it */
++            mov_read_fragments(s, mov->next_root_atom, s->pb->pos - (1 << 16));
++        if (s->pb->error || read == mov->fragments_read)
 +            return s->pb->error;
-+        if (moof < 0)
-+            return 0;
-+        if (!mov_fragment_times(s, moof, &start, &end))
-+            limit = moof;
 +    }
-+}
-+
-+/* Where a jump leads one of the streams. */
-+static void mov_note_fragments(MOVContext *mov, int64_t first, int64_t last)
-+{
-+    mov->known_from = mov->known_to ? FFMIN(mov->known_from, first) : first;
-+    mov->known_to = FFMAX(mov->known_to, last);
 +}
 +
 +/* Reads the fragment that a stream needs for a jump to this time, and those before it back to a keyframe. */
@@ -317,11 +397,11 @@ early: the fragment that was read for the sound pushed the pictures on.
 +        ret = mov_switch_root(s, last, -1);
 +    if (ret < 0)
 +        return ret;
-+    /* its own can follow, where each stream has fragments of its own */
-+    for (int i = 1; i < s->nb_streams; i++) {
++    /* its own can follow, where each stream has fragments of its own, a picture's behind some of the sound */
++    end = mov_fragments_end(&mov->frag_index, mov->frag_index.nb_items);
++    for (int i = 1; i < (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO ? 16 : s->nb_streams) && mov->next_root_atom && mov->next_root_atom < end; i++) {
 +        const int next = av_index_search_timestamp(st, timestamp, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY) + 1;
-+        if (!mov->next_root_atom || next < sti->nb_index_entries && sti->index_entries[next].pos < mov->next_root_atom ||
-+            mov_switch_root(s, mov->next_root_atom, -1) < 0)
++        if (next < sti->nb_index_entries && sti->index_entries[next].pos < mov->next_root_atom || mov_switch_root(s, mov->next_root_atom, -1) < 0)
 +            break;
 +    }
 +    for (first = last; ; first = from, back = back ? 2 * back : 4 * AV_TIME_BASE) {
@@ -333,38 +413,41 @@ early: the fragment that was read for the sound pushed the pictures on.
 +        ret = mov_find_fragment(s, start - 1 - back, &from);
 +        if (ret < 0)
 +            return ret;
-+        if (from >= first) {
-+            /* before the first one is only what the moov lists */
-+            first = 0;
++        /* before the first one is only what the moov lists */
++        if (from >= first)
 +            break;
-+        }
-+        for (int64_t at = from; at && at < first; at = mov->next_root_atom)
-+            if ((ret = mov_switch_root(s, at, -1)) < 0)
-+                return ret;
++        ret = mov_read_fragments(s, from, first - 1);
++        if (ret < 0)
++            return ret;
 +    }
-+    mov_note_fragments(mov, first, last);
-+    return mov_switch_root(s, last, -1);
++    return 0;
 +}
 +
  static int mov_change_extradata(AVStream *st, AVPacket *pkt)
  {
      MOVStreamContext *sc = st->priv_data;
-@@ -10687,11 +10899,13 @@
+@@ -10574,7 +10827,10 @@
+     if (!sample || (mov->next_root_atom && sample->pos > mov->next_root_atom)) {
+         if (!mov->next_root_atom)
+             return AVERROR_EOF;
+-        if ((ret = mov_switch_root(s, mov->next_root_atom, -1)) < 0)
++        ret = mov_switch_root(s, mov->next_root_atom, -1);
++        /* past a damaged one to the next */
++        if (ret < 0 && (!mov->find_fragments || s->pb->error ||
++                        mov_read_fragment_from(s, mov->next_root_atom + 1, mov_fragments_end(&mov->frag_index, mov->frag_index.nb_items)) < 0))
+             return ret;
+         goto retry;
+     }
+@@ -10693,7 +10949,7 @@
      int index;
  
      if (!mov->frag_index.complete)
 -        return 0;
-+        return mov->frag_index.nb_items && mov->next_root_atom && s->pb->seekable & AVIO_SEEKABLE_NORMAL ?
-+            mov_read_fragments_at(s, st, timestamp) : 0;
++        return mov->find_fragments && s->pb->seekable & AVIO_SEEKABLE_NORMAL ? mov_read_fragments_at(s, st, timestamp) : 0;
  
      index = search_frag_timestamp(s, &mov->frag_index, st, timestamp);
      if (index < 0)
-         index = 0;
-+    mov_note_fragments(mov, mov->frag_index.item[index].moof_offset, mov->frag_index.item[index].moof_offset);
-     if (!mov->frag_index.item[index].headers_read)
-         return mov_switch_root(s, -1, index);
-     if (index + 1 < mov->frag_index.nb_items)
-@@ -10745,6 +10959,7 @@
+@@ -10751,6 +11007,7 @@
  
  static int mov_seek_stream(AVFormatContext *s, AVStream *st, int64_t timestamp, int flags)
  {
@@ -372,7 +455,7 @@ early: the fragment that was read for the sound pushed the pictures on.
      MOVStreamContext *sc = st->priv_data;
      FFStream *const sti = ffstream(st);
      int sample, time_sample, ret, next_ts, requested_sample;
-@@ -10752,7 +10967,11 @@
+@@ -10758,7 +11015,11 @@
  
      // Here we consider timestamp to be PTS, hence try to offset it so that we
      // can search over the DTS timeline.
@@ -385,7 +468,7 @@ early: the fragment that was read for the sound pushed the pictures on.
  
      ret = mov_seek_fragment(s, st, timestamp);
      if (ret < 0)
-@@ -10833,7 +11052,7 @@
+@@ -10839,7 +11100,7 @@
      return FFMAX(sc->start_pad - off, 0);
  }
  
@@ -394,31 +477,59 @@ early: the fragment that was read for the sound pushed the pictures on.
  {
      MOVContext *mc = s->priv_data;
      AVStream *st;
-@@ -10887,6 +11106,23 @@
+@@ -10855,6 +11116,7 @@
+     sample = mov_seek_stream(s, st, sample_time, flags);
+     if (sample < 0)
+         return sample;
++    mc->jump_from = mc->jump_to = sti->index_entries[sample].pos;
+ 
+     if (mc->seek_individually) {
+         /* adjust seek timestamp to found sample timestamp */
+@@ -10871,8 +11133,14 @@
+ 
+             timestamp = av_rescale_q(seek_timestamp, s->streams[stream_index]->time_base, st->time_base);
+             sample = mov_seek_stream(s, st, timestamp, flags);
+-            if (sample >= 0)
+-                sti->skip_samples = mov_get_skip_samples(st, sample);
++            if (sample < 0)
++                continue;
++            sti->skip_samples = mov_get_skip_samples(st, sample);
++            /* one that has ended, or only begins later, is met on the way */
++            if (FFABS(sti->index_entries[sample].timestamp - timestamp) > av_rescale_q(10, (AVRational){ 1, 1 }, st->time_base))
++                continue;
++            mc->jump_from = FFMIN(mc->jump_from, sti->index_entries[sample].pos);
++            mc->jump_to = FFMAX(mc->jump_to, sti->index_entries[sample].pos);
          }
-     }
+     } else {
+         for (i = 0; i < s->nb_streams; i++) {
+@@ -10895,6 +11163,26 @@
      return 0;
-+}
-+
+ }
+ 
 +static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_time, int flags)
 +{
 +    MOVContext *mov = s->priv_data;
-+    int ret;
++    MOVFragmentIndex *all = &mov->frag_index;
++    int ret, read;
 +
-+    mov->known_from = mov->known_to = 0;
-+    ret = mov_seek_streams(s, stream_index, sample_time, flags);
-+    if (ret < 0 || !mov->frag_index.nb_items)
-+        return ret;
-+    /* a fragment that is read moves the samples behind it, those that other streams begin with too. So all that the reading comes to
-+     * are read now, and then the streams look again */
-+    for (int64_t at = FFMAX(mov->known_from, mov->frag_index.item[0].moof_offset); at && at < mov->known_to; at = mov->next_root_atom)
-+        if ((ret = mov_switch_root(s, at, -1)) < 0)
++    /* the last sample can have been fetched in a small read */
++    s->pb->buffer_size = FFMAX(s->pb->buffer_size, ffiocontext(s->pb)->orig_buffer_size);
++    /* a fragment that is read moves the samples behind it, those that other streams begin with too. So all from the first sample to
++     * the last one are read now, and then the streams look again */
++    do {
++        read = mov->fragments_read;
++        ret = mov_seek_streams(s, stream_index, sample_time, flags);
++        if (ret < 0 || !all->nb_items || !all->complete && !mov->find_fragments)
 +            return ret;
-+    return mov_seek_streams(s, stream_index, sample_time, flags);
- }
- 
++        ret = mov_read_fragments(s, all->item[FFMAX(search_frag_moof_offset(all, mov->jump_from) - 1, 0)].moof_offset, mov->jump_to);
++    } while (ret >= 0 && read != mov->fragments_read);
++    return ret;
++}
++
  #define OFFSET(x) offsetof(MOVContext, x)
-@@ -10940,6 +11176,7 @@
+ #define FLAGS AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
+ static const AVOption mov_options[] = {
+@@ -10946,6 +11234,7 @@
          {.i64 = 0}, 0, 1, FLAGS },
      { "max_stts_delta", "treat offsets above this value as invalid", OFFSET(max_stts_delta), AV_OPT_TYPE_INT, {.i64 = UINT_MAX-48000*10 }, 0, UINT_MAX, .flags = AV_OPT_FLAG_DECODING_PARAM },
      { "interleaved_read", "Interleave packets from multiple tracks at demuxer level", OFFSET(interleaved_read), AV_OPT_TYPE_BOOL, {.i64 = 1 }, 0, 1, .flags = AV_OPT_FLAG_DECODING_PARAM },

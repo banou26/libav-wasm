@@ -421,12 +421,54 @@ for (const bufferSize of [65_536, 1_000_000]) {
   })
 }
 
-test('a jump in a film in fragments reads back to a keyframe, and not all from the start', async ({ page }) => {
+for (const [name, place, keyframe, before] of [['recording-short.mp4', 15.7, 15, 1.3e6], ['recording-still.mp4', 10.5, 7, 0.55e6], ['recording-damaged.mp4', 16.5, 16, 1.3e6]]) {
+  test(`a jump in a film in fragments reads back to a keyframe, and not all from the start (${name})`, async ({ page }) => {
+    await open(page)
+    const { steps: [{ pts, offsets }] } = await page.evaluate(([name, place]) => window.harness.seek(name, [place], { bufferSize: 65_536 }), [name, place])
+    expect(pts).toBeCloseTo(keyframe, 1)
+    // a few seconds at 160 KB each
+    expect(offsets.filter((offset) => offset < before), `read at ${offsets}`).toEqual([])
+  })
+}
+
+// without a list of its fragments and with one
+for (const name of ['recording-quiet.mp4', 'recording-quiet-listed.mp4']) {
+  test(`a jump in a film in fragments does not look for sound that has ended long before (${name})`, async ({ page }) => {
+    await open(page)
+    const { steps: [{ pts, offsets }] } = await page.evaluate((name) => window.harness.seek(name, [20.5], { bufferSize: 65_536 }), name)
+    expect(pts).toBeCloseTo(20, 1)
+    // the 15 s in between have 15 fragments
+    expect(offsets.length, `read at ${offsets}`).toBeLessThan(10)
+  })
+}
+
+// too few to begin a box, more than are looked through first for the last fragment, and more than are looked through at all
+for (const behind of [64, 3e6, 7e7]) {
+  test(`${behind} zeros behind a film in fragments change nothing`, async ({ page }) => {
+    await open(page)
+    const seek = (places, reads) => page.evaluate(([places, options]) => window.harness.seek('recording.mp4', places, options), [places, { bufferSize: 500_000, behind, reads }])
+    // behind the last picture
+    const { length, steps: [late] } = await seek([24.01])
+    expect(late.pts).toBeCloseTo(23, 1)
+    // the film was opened with a look through them, and that is enough
+    expect(late.offsets.filter((offset) => offset > length - behind), `read at ${late.offsets}`).toEqual([])
+    // the second jump comes once all has been read
+    const { steps } = await seek([23.9, 5.5], 5)
+    expect(steps[1].pts).toBeCloseTo(5, 1)
+  })
+}
+
+test('a film in fragments goes on behind a damaged one, and jumps lead past it', async ({ page }) => {
   await open(page)
-  const { steps: [{ pts, offsets }] } = await page.evaluate(() => window.harness.seek('recording-short.mp4', [15.7], { bufferSize: 65_536 }))
-  expect(pts).toBeCloseTo(15, 1)
-  // 4 s back at 160 KB each
-  expect(offsets.filter((offset) => offset < 1.3e6), `read at ${offsets}`).toEqual([])
+  const pictures = async (target, reads) => {
+    const { video } = await page.evaluate((options) => window.harness.timeline('recording-damaged.mp4', options), { target, reads, bufferSize: 65_536 })
+    return video.map((time) => Math.round(time * 10)).toSorted((a, b) => a - b)
+  }
+  const whole = await pictures(undefined, 100)
+  const missing = Array.from({ length: 240 }, (_, i) => i).filter((i) => !whole.includes(i))
+  // the damaged one has three pictures, and the first of them is the keyframe at 12
+  expect(missing.map((i) => Math.floor(i / 10)), `without ${missing}`).toEqual([12, 12, 12])
+  for (const [place, keyframe] of [[12.5, 11], [13.5, 13], [14.5, 14], [15.5, 15]]) expect((await pictures(place, 0))[0], `after a jump to ${place}`).toBe(keyframe * 10)
 })
 
 for (const name of ['recording.mp4', 'h264-aac.mkv']) {
@@ -847,7 +889,7 @@ test.describe('the timeline', () => {
       await open(page)
       const name = `recording${kind}.mp4`
       for (const target of [15.7, 7.3, 23.9, 0]) {
-        const { audio, video } = await page.evaluate(([name, target]) => window.harness.timeline(name, { target }), [name, target])
+        const { audio, video } = await page.evaluate(([name, options]) => window.harness.timeline(name, options), [name, { target, bufferSize: 65_536 }])
         expect(video[0], `the picture after a jump to ${target}`).toBeCloseTo(Math.floor(target), 2)
         // from where the picture is decoded, two pictures before
         expect(Math.floor(target) - audio[0], `the sound after a jump to ${target}`).toBeLessThan(0.3)
@@ -1212,27 +1254,36 @@ test.describe('thumbnails', () => {
     })
   }
 
+  test('the list of keyframes has all of a small film in fragments', async ({ page }) => {
+    await open(page)
+    const { shots } = await page.evaluate(() => window.harness.thumbnails('recording.mp4'))
+    expect(shots.map(({ t, r }) => [Math.round(t * 10) / 10, secondFromRed(r)])).toEqual(Array.from({ length: 24 }, (_, i) => [i, i]))
+  })
+
   // of which only the first fragments are known, and the last. Those of the second one begin between its keyframes
   for (const name of ['recording.mp4', 'recording-short.mp4']) {
     test(`the list of keyframes of a film in fragments ends before the first gap, and each place has its preview (${name})`, async ({ page }) => {
       await open(page)
-      const { duration, shots: listed } = await page.evaluate((name) => window.harness.thumbnails(name), name)
+      const { duration, shots: listed } = await page.evaluate((name) => window.harness.thumbnails(name, undefined, { bufferSize: 65_536 }), name)
       expect(duration).toBeCloseTo(24, 0)
       expect(listed.map(({ t, r }) => [Math.round(t * 10) / 10, secondFromRed(r)])).toEqual(listed.map((_, i) => [i, i]))
       expect(listed.length).toBeLessThan(12)
       // the source fails for the first one
       const { shots: [failed, ...shots] } = await page.evaluate((name) =>
-        window.harness.thumbnails(name, [12.5, 12.5, 13.8, 3.2, 15, 23.9], { lost: true }), name)
+        window.harness.thumbnails(name, [12.5, 12.5, 13.8, 3.2, 15, 23.9], { lost: true, bufferSize: 65_536 }), name)
       expect(failed.error).toContain('Cancelled')
       expect(shots.map(({ r }) => secondFromRed(r))).toEqual([12, 13, 3, 15, 23])
     })
   }
 
-  // one says nothing of the 0.2 s that its pictures are shown after they are decoded, and an edit list cuts 9 s from the other
-  for (const [name, places] of [['reordered-fragments.mp4', [[1.9, 0], [2.1, 2], [7.9, 6]]], ['trimmed.mp4', [[0.9, 0], [5, 10]]]]) {
+  // one says nothing of the 0.2 s that its pictures are shown after they are decoded, an edit list cuts 9 s from the next, and in the last
+  // the first jump tells that some are decoded earlier
+  for (const [name, places] of [
+    ['reordered-fragments.mp4', [[1.9, 0], [2.1, 2], [7.9, 6]]], ['trimmed.mp4', [[0.9, 0], [5, 10]]], ['recording-middle.mp4', [[12.95, 12]]],
+  ]) {
     test(`a place in a film in fragments has the preview of the keyframe before it (${name})`, async ({ page }) => {
       await open(page)
-      const { shots } = await page.evaluate(([name, times]) => window.harness.thumbnails(name, times), [name, places.map(([time]) => time)])
+      const { shots } = await page.evaluate(([name, times]) => window.harness.thumbnails(name, times, { bufferSize: 65_536 }), [name, places.map(([time]) => time)])
       expect(shots.map(({ t, r }) => [t, secondFromRed(r)])).toEqual(places)
     })
   }

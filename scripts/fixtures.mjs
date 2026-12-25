@@ -931,24 +931,33 @@ export const FIXTURES = [
     args: [...encode(10), '-c:v', 'rv20', '-c:a', 'ac3'],
     spreadSound: true,
   },
-  {
-    name: 'recording.mp4',
-    why: 'a recording in fragments of a second with no list of them, and with enough noise around its middle to be larger than what is read of its end',
+  ...[
+    ['recording.mp4', 'with enough noise around its middle to be larger than what is read of its end', 'frag_keyframe'],
+    [
+      'recording-middle.mp4', 'whose pictures are shown in another order than decoded only from 8 to 16 s, so neither its first fragments nor its last ones show it',
+      'negative_cts_offsets', '-bf', '1', '-frag_duration', '1000000', '-force_key_frames', 'expr:if(between(t,8,15.99),eq(t,floor(t)),1)',
+    ],
+  ].map(([name, why, flags, ...more]) => ({
+    name,
+    why: `a recording in fragments of a second with no list of them, ${why}`,
     seconds: 24,
     inputs: inputs('192x144'),
     maps: ['-map', '[v]', '-map', '1:a'],
     args: [
       '-filter_complex', `[0:v]split[a][b];[a]noise=alls=60:allf=t[c];[b]crop=64:64,${colourByTime}[d];[c][d]overlay=64:40[v]`,
       '-g', '10', '-sc_threshold', '0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-bf', '2', '-b_strategy', '0', '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac', '-movflags', 'delay_moov+default_base_moof+frag_keyframe',
+      '-c:a', 'aac', '-movflags', `delay_moov+default_base_moof+${flags}`, ...more,
     ],
-  },
+  })),
   ...[
     ['recording-apart.mp4', 'whose picture and sound have fragments of their own', '+frag_keyframe+separate_moof'],
     ['recording-short.mp4', 'in fragments that begin between its keyframes', '', '-frag_duration', '300000'],
     ['recording-listed.mp4', 'with a list of its fragments', '+frag_keyframe+global_sidx'],
     ['recording-dash.mp4', 'with a list before each fragment', '+frag_keyframe+dash'],
     ['recording-early.mp4', 'whose pictures can be shown before they are decoded', '+frag_keyframe+negative_cts_offsets'],
+    ['recording-damaged.mp4', 'in short fragments, of which the 41st does not say its size', '', '-frag_duration', '300000'],
+    ['recording-quiet.mp4', 'which ends after 5 s', '+frag_keyframe', '-bsf:a', "noise=drop='gt(pts*tb,5)'"],
+    ['recording-quiet-listed.mp4', 'which ends after 5 s, and a list of its fragments', '+frag_keyframe+global_sidx', '-bsf:a', "noise=drop='gt(pts*tb,5)'"],
   ].map(([name, why, flags, ...more]) => ({
     name,
     why: `the same with the sound first, ${why}`,
@@ -956,6 +965,7 @@ export const FIXTURES = [
     inputs: ['-i', join(FIXTURE_DIR, 'recording.mp4')],
     maps: ['-map', '0:a', '-map', '0:v'],
     args: ['-c', 'copy', '-movflags', `delay_moov+default_base_moof${flags}`, ...more],
+    damaged: name === 'recording-damaged.mp4' && 41,
   })),
   {
     name: 'recording-long.mp4',
@@ -967,12 +977,21 @@ export const FIXTURES = [
   },
   {
     name: 'recording-ahead.mp4',
-    why: 'the same in fragments for each track, with the sound 0.3 s ahead of the pictures in the file, as a recorder can store it',
-    seconds: 24,
-    inputs: ['-itsoffset', '0.3', '-i', join(FIXTURE_DIR, 'recording.mp4'), '-i', join(FIXTURE_DIR, 'recording.mp4')],
+    why: 'the same in fragments for each track, with the sound 3 s ahead of the pictures in the file',
+    seconds: 27,
+    inputs: ['-itsoffset', '3', '-i', join(FIXTURE_DIR, 'recording.mp4'), '-i', join(FIXTURE_DIR, 'recording.mp4')],
     maps: ['-map', '1:a', '-map', '0:v'],
-    args: ['-c', 'copy', '-movflags', 'delay_moov+default_base_moof+frag_keyframe+separate_moof'],
+    args: ['-c', 'copy', '-movflags', 'delay_moov+default_base_moof+separate_moof', '-frag_duration', '1000000'],
     startTogether: true,
+  },
+  {
+    name: 'recording-still.mp4',
+    why: 'the picture stands still from 8 to 14 s, and as in what Chrome records the fragments of that time name its track, with a time of 0 and no samples',
+    seconds: 24,
+    inputs: ['-i', join(FIXTURE_DIR, 'recording.mp4')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy', '-bsf:v', "noise=drop='between(pts*tb,7.95,13.95)'", '-movflags', 'delay_moov+default_base_moof', '-frag_duration', '1000000'],
+    nameMissing: true,
   },
   {
     name: 'left-out.avi',
@@ -1439,6 +1458,41 @@ const startTogether = async (path) => {
   await writeFile(path, file)
 }
 
+/** An mp4 whose n-th fragment says 5 bytes for its size. */
+const damageFragment = async (path, n) => {
+  const file = await readFile(path)
+  let at = 0
+  while (n--) at = file.indexOf('moof', at + 1)
+  file.writeUInt32BE(5, at - 4)
+  await writeFile(path, file)
+}
+
+/** An mp4 in fragments that all name its first track, those without samples of it with a time of 0. */
+const nameMissing = async (path) => {
+  const file = await readFile(path), parts = []
+  const box = (type, ...words) => {
+    const bytes = Buffer.alloc(8 + 4 * words.length)
+    bytes.write(type, 4)
+    for (const [i, word] of [bytes.length, , ...words].entries()) if (i !== 1) bytes.writeUInt32BE(word, 4 * i)
+    return bytes
+  }
+  const track = Buffer.concat([box('traf'), box('tfhd', 0x020000, 1), box('tfdt', 0, 0), box('trun', 1, 0, 0)])
+  track.writeUInt32BE(track.length)
+  let from = 0
+  for (let at = 0; (at = file.indexOf('moof', at + 1)) > 0;) {
+    const start = at - 4, end = start + file.readUInt32BE(start), moof = Buffer.from(file.subarray(start, end))
+    if (moof.indexOf('traf') !== moof.lastIndexOf('traf')) continue
+    const run = moof.indexOf('trun')
+    moof.writeUInt32BE(moof.length + track.length)
+    // its samples lie that much further on
+    moof.writeInt32BE(moof.readInt32BE(run + 12) + track.length, run + 12)
+    // the first track comes first, behind the 24 bytes of the head
+    parts.push(file.subarray(from, start), moof.subarray(0, 24), track, moof.subarray(24))
+    from = end
+  }
+  await writeFile(path, Buffer.concat([...parts, file.subarray(from)]))
+}
+
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
   if (fixture.bytes) {
@@ -1509,6 +1563,8 @@ const build = async (fixture) => {
   if (fixture.packHeader) await packHeader(target)
   if (fixture.spreadSound) await spreadSound(target, fixture.seconds)
   if (fixture.startTogether) await startTogether(target)
+  if (fixture.damaged) await damageFragment(target, fixture.damaged)
+  if (fixture.nameMissing) await nameMissing(target)
   if (fixture.prepend) await writeFile(target, Buffer.concat([Buffer.from(fixture.prepend), await readFile(target)]))
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }
