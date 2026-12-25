@@ -641,6 +641,14 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p'],
   },
   {
+    name: 'raw.hevc',
+    why: 'names no frame rate, so FFmpeg says that a picture lasts for a tick of its clock',
+    seconds: 3,
+    maps: ['-map', '0:v'],
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none:no-vui-timing-info=1', '-crf', '28', '-pix_fmt', 'yuv420p'],
+  },
+  {
     name: 'far-keyframes.m2ts',
     why: 'a long recording names no place of a keyframe, and here one lies up to 2.5 MB before the place of a jump',
     seconds: 60,

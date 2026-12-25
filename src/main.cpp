@@ -2520,7 +2520,11 @@ public:
     int ret = following ? catch_up(from_ms, started) : 0;
     if (ret < 0 && ret != AVERROR_EXIT) throw runtime_error(ffmpegErrStr(ret));
     int count = 0;
-    const auto lasts = [&](const AVFrame* f) { return f->duration > 0 ? f->duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0; };
+    // a raw film that names no frame rate gets a tick of a clock with 1.2 million of them a second for each picture
+    const auto lasts = [&](const AVFrame* f) {
+      const double ms = f->duration * av_q2d(base) * 1000;
+      return ms >= 1 ? ms : fps > 0 ? 1000 / fps : 0;
+    };
     /** Returns whether the reader takes no more. */
     const auto hand_out = [&](const AVFrame* f, double pts_ms) {
       val info = video_format(f);
