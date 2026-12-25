@@ -362,7 +362,9 @@ test.describe('remuxing', () => {
     const name = 'h264-opengop-unmarked.mkv'
     const { videoFragments: [[first]] } = await page.evaluate((name) => window.harness.timeline(name, { target: 7, reads: 0 }), name)
     expect(first).toBeCloseTo(6)
-    const { mse } = await page.evaluate((name) => window.harness.openGopSeek(name, { target: 6.5 }), name)
+    const { mse, missingFromSought } = await page.evaluate((name) => window.harness.openGopSeek(name, { target: 6.5 }), name)
+    // they need pictures from before the keyframe, and every browser on a Mac fails at them
+    expect(missingFromSought.toSorted()).toEqual([5.875, 5.917, 5.958])
     expect(mse.error).toBeUndefined()
     const { pictures } = await page.evaluate((name) => window.harness.follow(name, { seek: 7, from: 7000, first: true }), name)
     expect(pictures[0].ptsMs).toBe(7000)
@@ -1055,7 +1057,7 @@ for (const [name, end, back] of [['joined-aac.mkv', 3.5, 14.5], ['joined-bframes
 }
 
 for (const [name, count, groups, target] of [
-  ['trimmed.mp4', 264, 1], ['trimmed-index.mp4', 241, 1], ['two-cuts.mp4', 96, 4], ['recording.mkv', 144, 1], ['recording.mkv', 144, 1, 1],
+  ['trimmed.mp4', 264, 1], ['trimmed-index.mp4', 241, 1], ['two-cuts.mp4', 96, 4], ['recording.mkv', 144, 0], ['recording.mkv', 144, 0, 1],
 ]) {
   test(`a film that was cut without encoding shows and sounds as it was cut (${name}${target ? ' after a jump' : ''})`, async ({ page }) => {
     await open(page)

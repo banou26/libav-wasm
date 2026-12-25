@@ -3142,12 +3142,11 @@ public:
   }
 
   /**
-   * HEVC stores pictures behind a keyframe that are shown before it, and most of them need ones from before the keyframe. At the start and
-   * after a jump those are missing. Most browsers pass over such pictures, the film fails in Firefox on a Mac.
+   * A film can store pictures behind a keyframe that are shown before it, and most of them need ones from before the keyframe. At the start
+   * and after a jump those are missing. Some browsers pass over such pictures, but on a Mac all fail at those of H.264, and Firefox at HEVC.
    */
-  bool is_undecodable(const QueuedVideo& item, const AVCodecParameters* par) const {
-    return par->codec_id == AV_CODEC_ID_HEVC && item.packet->pts != AV_NOPTS_VALUE && item.packet->pts < first_keyframe
-      && (heard_from > 0 || is_unseen(item));
+  bool is_undecodable(const QueuedVideo& item) const {
+    return item.packet->pts != AV_NOPTS_VALUE && item.packet->pts < first_keyframe && (heard_from > 0 || is_unseen(item));
   }
 
   static int64_t ticks(int64_t microseconds, AVRational time_base) {
@@ -3420,7 +3419,7 @@ public:
         packet = nullptr;
 
         if (first_keyframe == AV_NOPTS_VALUE && video_item.packet->flags & AV_PKT_FLAG_KEY) first_keyframe = video_item.packet->pts;
-        if (is_undecodable(video_item, in_stream->codecpar)) {
+        if (is_undecodable(video_item)) {
           av_packet_free(&video_item.packet);
           continue;
         }
