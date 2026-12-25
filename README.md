@@ -76,6 +76,9 @@ await remuxer.destroy()
 `makeRemuxer()` and `makeThumbnailer()` reject when their worker cannot be loaded or fails while it starts. When it
 fails later, the calls that wait for it reject, and so do all after them.
 
+A call whose `read` fails rejects with `Cancelled`. Go on with `seek()`: a `read()` after it leaves out what was lost, and
+can give the pictures behind it the wrong times.
+
 ### Software video
 
 To choose a mode before opening the muxer, call `makeThumbnailer(options)`, inspect its

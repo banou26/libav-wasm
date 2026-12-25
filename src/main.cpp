@@ -2070,12 +2070,19 @@ public:
     return content_seconds(time, input_format_context->streams[pkt->stream_index]->time_base) * 1000;
   }
 
-  /** Some formats, RealMedia among them, take the end of a film that was cut off for an error, and a cancelled read as well. */
+  /**
+   * Some formats, RealMedia among them, take the end of a film that was cut off for an error. And some say nothing of a read that
+   * failed: Matroska goes on seconds later.
+   */
   int read_frame(AVPacket* pkt) {
     int ret;
     while ((ret = av_read_frame(input_format_context, pkt)) == AVERROR(EAGAIN));
     const auto* input = input_format_context->pb;
-    return ret >= 0 || !input->eof_reached ? ret : input->error == AVERROR_EXIT ? AVERROR_EXIT : AVERROR_EOF;
+    if (input->error) {
+      av_packet_unref(pkt);
+      return input->error;
+    }
+    return ret >= 0 || !input->eof_reached ? ret : AVERROR_EOF;
   }
 
   /**

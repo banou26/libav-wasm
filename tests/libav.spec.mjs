@@ -478,9 +478,7 @@ for (const name of ['recording.mp4', 'h264-aac.mkv']) {
     expect(whole).toMatchObject({ failures: [], finished: true })
     for (let n = 0; n < 6; n++) {
       const { failures, finished, end } = await page.evaluate(([name, n]) => window.harness.readOn(name, n), [name, n])
-      // Matroska passes over what is missing, and says nothing
-      expect(failures.length, `read ${n}: ${failures}`).toBeLessThan(2)
-      expect([finished, end], `read ${n}`).toEqual([true, expect.closeTo(whole.end, 0)])
+      expect({ failures, finished, end }, `read ${n}`).toEqual({ failures: ['Cancelled'], finished: true, end: expect.closeTo(whole.end, 0) })
     }
   })
 }
