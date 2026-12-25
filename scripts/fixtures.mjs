@@ -950,6 +950,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-crf', '40', '-b:v', '0', '-pix_fmt', 'yuv420p', '-c:a', 'libopus'],
   },
   {
+    name: 'recorded.webm',
+    why: 'a browser that hands out a recording piece by piece names no length in it, and only the last block tells that',
+    seconds: 20,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '200k', '-pix_fmt', 'yuv420p', '-c:a', 'libopus', '-live', '1'],
+  },
+  {
     name: 'container-shape.webm',
     why: 'only the container can say that the pixels of vp9 are not square, and the mp4 did not take it over',
     seconds: 2,

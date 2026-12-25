@@ -32,7 +32,8 @@ audio track's priming, which come before 0, from being negative, and `init()` ha
 takes it off again.
 
 Raw H.264 and HEVC has no times and no index. Its pictures come at the rate that it names, or 25 a second,
-`info.input.duration` is 0, and a seek or a preview reads on to a place that it has not been to.
+`info.input.duration` is 0, and a seek or a preview reads on to a place that it has not been to. A recording of a
+browser in WebM or Matroska often names no length either: for that `init()` reads the last 2 MB of the file.
 
 A film that was cut off, as an unfinished download is, plays to its last whole picture in mp4, Matroska, WebM, MPEG-TS,
 AVI, FLV, Ogg and RealMedia. In other formats (.vob, .mpg, .wmv, .nut, raw streams) the last picture can be an incomplete one.

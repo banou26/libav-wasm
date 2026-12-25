@@ -747,6 +747,28 @@ for (const [name, first, every] of [['raw.264', 0, 100], ['raw.hevc', 80, 40]]) 
   })
 }
 
+test('a recording in WebM or Matroska that names no length has that of its last block, also where it breaks off', async ({ page }) => {
+  const { recorded, pictures, crashed } = await page.evaluate(async () => {
+    const lengthOf = async (...film) => {
+      const remuxer = await window.harness.software(...film)
+      try { return (await remuxer.init()).info.input.duration } finally { await remuxer.destroy() }
+    }
+    const whole = new Uint8Array(await (await fetch('/media?name=h264-aac.mkv')).arrayBuffer())
+    // the length as an element that says nothing
+    whole.set([0xec, 0x89], whole.findIndex((byte, i) => byte === 0x44 && whole[i + 1] === 0x89 && whole[i + 2] === 0x88))
+    const end = whole.length >> 1
+    const { pictures } = await window.harness.follow('recorded.webm', {})
+    return {
+      recorded: await lengthOf('recorded.webm'), pictures: [pictures.length, pictures.at(-1).ptsMs],
+      crashed: await lengthOf('h264-aac.mkv', { end, read: async (offset, size) => whole.slice(offset, Math.min(end, offset + size)).buffer }),
+    }
+  })
+  expect(recorded).toBeCloseTo(20, 2)
+  expect(pictures).toEqual([200, 19_900])
+  // of 60 s that are all alike
+  expect(crashed).toBeCloseTo(30, 0)
+})
+
 test('a read of pictures says how far it is into the film and into the file, from which follows the length of one that names none', async ({ page }) => {
   const { keyframe, reads, back } = await page.evaluate(async () => {
     const bytes = new Uint8Array(await (await fetch('/media?name=raw.264')).arrayBuffer())

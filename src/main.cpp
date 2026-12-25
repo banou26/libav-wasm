@@ -1328,6 +1328,52 @@ public:
     }
     // it spreads the sound of some seconds over as many seconds of pictures, and all of it is needed for the first of it
     sound_ahead = is_realmedia();
+    if (input_format_context->duration == AV_NOPTS_VALUE && input_format_context->nb_streams && !strncmp(input_format_context->iformat->name, "matroska", 8)) find_length();
+  }
+
+  /**
+   * A browser that hands out a recording piece by piece names no length at its front, and a recorder that crashed left none there. The last
+   * block tells it. It lies in a cluster, which names a time that its blocks count from.
+   */
+  void find_length() {
+    auto* film = input_format_context;
+    const int64_t back = avio_tell(film->pb);
+    std::vector<uint8_t> end(clamp<int64_t>(input_length - back, 0, 2 << 20));
+    ::avio_seek(film->pb, input_length - end.size(), SEEK_SET);
+    end.resize(max(0, ::avio_read(film->pb, end.data(), end.size())));
+    forget_failed_read();
+    ::avio_seek(film->pb, back, SEEK_SET);
+
+    size_t at = 0;
+    const auto byte = [&] { return at < end.size() ? end[at++] : 0; };
+    // the zeros at the front of a number tell how many bytes follow the first
+    const auto number = [&](bool whole) {
+      const int first = byte(), more = __builtin_clz(first | 1) - 24;
+      uint64_t value = whole ? first : first & (0x7f >> more);
+      for (int i = 0; i < more; ++i) value = value << 8 | byte();
+      return value;
+    };
+    static constexpr uint8_t CLUSTER[] = { 0x1f, 0x43, 0xb6, 0x75 };
+    at = search(end.begin(), end.end(), std::begin(CLUSTER), std::end(CLUSTER)) - end.begin();
+    int64_t cluster = 0, last = 0;
+    while (at < end.size()) {
+      const auto id = number(true), size = number(false);
+      // the group of a block, which holds that and more
+      if (id == 0x1f43b675 || id == 0xa0) continue;
+      const size_t from = at;
+      if (id == 0xe7) {
+        cluster = 0;
+        for (uint64_t i = 0; i < min<uint64_t>(size, 8); ++i) cluster = cluster << 8 | byte();
+      }
+      if (id == 0xa3 || id == 0xa1) {
+        number(false);
+        const int high = byte();
+        last = max(last, cluster + int16_t(high << 8 | byte()));
+      }
+      if (size > end.size() - from) break;
+      at = from + size;
+    }
+    if (last > 0) film->duration = av_rescale_q(last, film->streams[0]->time_base, AV_TIME_BASE_Q);
   }
 
   void destroy_input() {
