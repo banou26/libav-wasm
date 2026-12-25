@@ -71,6 +71,9 @@ RUN echo "$SIMD" > "${PREFIX}-simd" && \
   --objcc=emcc \
   --dep-cc=emcc
 
+# --enable-small slows HEVC down the most. With these three compiled for speed it decodes 1.25 to 1.39 times as fast, for 32 KB more to download.
+# The other decoders gain 1 to 12 %
+RUN echo 'libavcodec/hevc/dsp.o libavcodec/hevc/pred.o libavcodec/hevc/cabac.o: CFLAGS += -O3' >> ffbuild/config.mak
 RUN emmake make && emmake make install
 
 # The image is the toolchain only. npm run make-docker mounts the repo here.
