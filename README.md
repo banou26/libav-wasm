@@ -17,7 +17,8 @@ Playback depends on the **codecs** in the file.
 | video | h264, hevc, vp9, av1 | | anything else |
 | audio | aac, opus, flac | ac3, eac3, truehd, dts, mp3, vorbis, wma, pcm, … | codecs with no decoder |
 
-This table describes the default passthrough mode. It rejects video outside the list at init.
+This table describes the default passthrough mode. It rejects video outside the list at init, and video with B-frames
+in AVI and OGM, which do not say when a picture is shown.
 Software mode and thumbnails also decode MPEG-2, MPEG-4 Part 2, VP8, Theora, VC-1, WMV1/2/3,
 DivX 3, DV, FLV, H.263, RealVideo, VP6, Sorenson, Cinepak, Indeo and Microsoft Video 1, then ProRes, DNxHD and CineForm
 from film editing, and FFV1, HuffYUV, Ut Video, MagicYUV and Lagarith, which lose nothing. Neither mode re-encodes video.
