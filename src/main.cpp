@@ -405,6 +405,8 @@ public:
   // relative to the video stream's own start. Matroska and mp4 already start at zero, where this is 0 and
   // changes nothing.
   int64_t start_time_offset = 0;
+  // Where the last block of a recording begins that names no length, from 0 and in AV_TIME_BASE units.
+  int64_t last_block = 0;
   double duration = 0;
   double pts = 0;
   int64_t pos = 0;
@@ -1340,7 +1342,9 @@ public:
     const int64_t back = avio_tell(film->pb);
     std::vector<uint8_t> end(clamp<int64_t>(input_length - back, 0, 2 << 20));
     ::avio_seek(film->pb, input_length - end.size(), SEEK_SET);
-    end.resize(max(0, ::avio_read(film->pb, end.data(), end.size())));
+    const int read = ::avio_read(film->pb, end.data(), end.size());
+    // of an end that is not all there the last block would be a wrong one
+    end.resize(film->pb->error ? 0 : max(0, read));
     forget_failed_read();
     ::avio_seek(film->pb, back, SEEK_SET);
 
@@ -1373,7 +1377,8 @@ public:
       if (size > end.size() - from) break;
       at = from + size;
     }
-    if (last > 0) film->duration = av_rescale_q(last, film->streams[0]->time_base, AV_TIME_BASE_Q);
+    // below 0 for a time that is too large to count, as damaged films have it
+    last_block = max<int64_t>(0, av_rescale_q(last, film->streams[0]->time_base, AV_TIME_BASE_Q));
   }
 
   void destroy_input() {
@@ -1511,7 +1516,10 @@ public:
   }
 
   /** Of the film in seconds, 0 when the file does not say. */
-  double duration_in_seconds() const { return input_format_context->duration == AV_NOPTS_VALUE ? 0 : double(input_format_context->duration) / AV_TIME_BASE; }
+  double duration_in_seconds() const {
+    const int64_t length = last_block ? max<int64_t>(0, last_block - start_time_offset) : input_format_context->duration;
+    return length == AV_NOPTS_VALUE ? 0 : double(length) / AV_TIME_BASE;
+  }
 
   /** Whether the file has no picture. Then its times and jumps go by the sound. */
   bool song() const { return video_stream_index < 0; }

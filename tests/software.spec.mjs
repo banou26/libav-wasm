@@ -769,6 +769,31 @@ test('a recording in WebM or Matroska that names no length has that of its last 
   expect(crashed).toBeCloseTo(30, 0)
 })
 
+test('a recording of which only the newest pieces are left has their length, and one whose end cannot be read names none', async ({ page }) => {
+  const { newest, last, torn } = await page.evaluate(async () => {
+    const lengthOf = async options => {
+      const remuxer = await window.harness.software('recorded.webm', options)
+      try { return (await remuxer.init()).info.input.duration } finally { await remuxer.destroy() }
+    }
+    const whole = new Uint8Array(await (await fetch('/media?name=recorded.webm')).arrayBuffer())
+    const clusters = [...whole.keys()].filter(i => whole[i] === 0x1f && whole[i + 1] === 0x43 && whole[i + 2] === 0xb6 && whole[i + 3] === 0x75)
+    // its times go on from where they were
+    const left = new Uint8Array([...whole.subarray(0, clusters[0]), ...whole.subarray(clusters[clusters.length >> 1])])
+    const options = { length: left.length, read: async (offset, size) => left.slice(offset, offset + size).buffer }
+    const there = Math.floor(whole.length * 0.9)
+    return {
+      newest: await lengthOf(options), last: (await window.harness.follow('recorded.webm', options)).pictures.at(-1).ptsMs,
+      torn: await lengthOf({ bufferSize: 65_536, read: async (offset, size) => {
+        if (offset >= there) throw new Error('not there yet')
+        return whole.slice(offset, Math.min(there, offset + size)).buffer
+      } }),
+    }
+  })
+  expect(last).toBeLessThan(15_000)
+  expect(newest).toBeCloseTo(last / 1000 + 0.1, 1)
+  expect(torn).toBe(0)
+})
+
 test('a read of pictures says how far it is into the film and into the file, from which follows the length of one that names none', async ({ page }) => {
   const { keyframe, reads, back } = await page.evaluate(async () => {
     const bytes = new Uint8Array(await (await fetch('/media?name=raw.264')).arrayBuffer())
