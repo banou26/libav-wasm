@@ -3657,6 +3657,8 @@ public:
         }
         // flushes the fragment, which drives avio_write and sets wrote
         av_write_frame(output_format_context, nullptr);
+        // with delay_moov the first flush writes only the header, and the fragment would come out with the next one, under its time
+        if (header_pending) av_write_frame(output_format_context, nullptr);
         frag_open = false;
         frag_max_pts = AV_NOPTS_VALUE;
       }

@@ -222,6 +222,18 @@ test.describe('remuxing', () => {
     }
   })
 
+  // the header takes a flush for itself, and the first piece came out with the second one, under its time
+  test('the first piece of a film with a delayed header is as short as the others, and says where it begins', async ({ page }) => {
+    await open(page)
+    const options = { audioCodecs: ['aac', 'ac3'] }
+    const { steps } = await page.evaluate((options) => window.harness.seek('h264-ac3.mkv', [5.5, 0], options), options)
+    expect(steps.map(({ pts }) => pts)).toEqual([4, 0].map((pts) => expect.closeTo(pts, 2)))
+    for (const target of [undefined, 5.5]) {
+      const { video } = await page.evaluate((options) => window.harness.timeline('h264-ac3.mkv', { ...options, reads: 0 }), { ...options, target })
+      expect(video.at(-1) - video[0], `after a jump to ${target}`).toBeLessThan(1.2)
+    }
+  })
+
   // Safari accepts ac-3 and ec-3 passthrough, which requires delay_moov. On seek(), write_header() had not
   // written its ftyp+moov yet when write_vector.clear() ran, so every seek prepended a second init segment
   // before moof+mdat. Mid-stream init segments re-initialize Safari's CoreMedia audio renderer.
