@@ -1,0 +1,33 @@
+An AVI without an index, as an unfinished download is, does not say which of its pictures are keyframes, and FFmpeg took each of them for
+one, save in MPEG-4. A jump then began at one that needs others, and showed what they had not drawn. These codecs say it in the picture.
+Video 1 does not, so only the first one counts there. Of H.264 FFmpeg's parser tells it. Still the case in FFmpeg 9.1.
+
+--- a/libavformat/avidec.c
++++ b/libavformat/avidec.c
+@@ -1565,10 +1565,25 @@ resync:
+                                 }
+                             }
+                         }
++                        if (size) switch (st->codecpar->codec_id) {
++                        case AV_CODEC_ID_MSMPEG4V1: key = !(pkt->data[4] & 0x06);   break;
++                        case AV_CODEC_ID_MSMPEG4V2:
++                        case AV_CODEC_ID_MSMPEG4V3:
++                        case AV_CODEC_ID_WMV1:      key = !(pkt->data[0] & 0xC0);   break;
++                        case AV_CODEC_ID_VP3:
++                        case AV_CODEC_ID_VP6:
++                        case AV_CODEC_ID_WMV2:      key = !(pkt->data[0] & 0x80);   break;
++                        case AV_CODEC_ID_CINEPAK:   key = pkt->data[10] == 0x10;    break;
++                        case AV_CODEC_ID_INDEO2:    key = !!pkt->data[18];          break;
++                        case AV_CODEC_ID_INDEO3:    key = !!(pkt->data[18] & 0x04); break;
++                        case AV_CODEC_ID_INDEO4:    key = !(pkt->data[2] & 0x18);   break;
++                        case AV_CODEC_ID_INDEO5:    key = !(pkt->data[0] & 0xE0);   break;
++                        case AV_CODEC_ID_MSVIDEO1:  key = !index;                   break;
++                        }
+                         if (!key)
+                             e->flags &= ~AVINDEX_KEYFRAME;
+                     }
+-                    if (e->flags & AVINDEX_KEYFRAME)
++                    if (e->flags & AVINDEX_KEYFRAME && (avi->index_loaded > 1 || st->codecpar->codec_id != AV_CODEC_ID_H264))
+                         pkt->flags |= AV_PKT_FLAG_KEY;
+                 }
+             } else {

@@ -2116,17 +2116,19 @@ public:
 
   /**
    * Goes to the last keyframe at or before the target, and leaves it to read_packet() with what has been read behind it. An index leads
-   * there. A transport stream has none, and a jump in it lands at any packet, so this starts before the target and looks.
+   * there. A transport stream has none, and a jump in it lands at any packet, so this starts before the target and looks. An AVI without one
+   * is known only as far as it has been read, so this reads on from there.
    */
   int seek_to_picture(int64_t target) {
-    const auto* stream = input_format_context->streams[video_stream_index];
+    auto* stream = input_format_context->streams[video_stream_index];
     const int64_t start = offset_in(stream->time_base), second = max<int64_t>(1, av_rescale_q(1, {1, 1}, stream->time_base));
     for (int64_t back = stream->pts_wrap_bits == 33 ? second : 0;; back = max(second, back * 2)) {
       place = {};
       const int64_t from = max(start, target - back);
       if (const int ret = av_seek_frame(input_format_context, video_stream_index, from, AVSEEK_FLAG_BACKWARD); ret < 0) return ret;
+      const bool look = back || (!strcmp(input_format_context->iformat->name, "avi") && av_index_search_timestamp(stream, target, AVSEEK_FLAG_ANY) < 0);
       for (bool found = false, passed = false;;) {
-        if (found && (passed || !back)) return 0;
+        if (found && (passed || !look)) return 0;
         Packet pkt(av_packet_alloc());
         if (!pkt) throw bad_alloc();
         const int ret = read_frame(pkt.get());
@@ -2136,12 +2138,12 @@ public:
         if (ret < 0) break;
         if (pkt->stream_index == video_stream_index) {
           const bool key = pkt->flags & AV_PKT_FLAG_KEY;
-          passed = (key ? pkt->pts : pkt->dts) > target;
+          passed = (key && pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts) > target;
           if (passed && !found) break;
           if (key && !passed) {
             found = true;
             // what a jump to this one would not have read
-            if (back) place.packets.erase(remove_if(place.packets.begin(), place.packets.end(), [&, time = packet_ms(pkt.get())](const Packet& before) {
+            if (look) place.packets.erase(remove_if(place.packets.begin(), place.packets.end(), [&, time = packet_ms(pkt.get())](const Packet& before) {
               return before->stream_index == video_stream_index || packet_ms(before.get()) < time;
             }), place.packets.end());
           }

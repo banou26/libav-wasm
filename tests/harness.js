@@ -619,8 +619,8 @@ window.harness = {
   },
 
   /** `times` are those of all keyframes in the list if left out. With `lost` the source fails for the first of them. */
-  async thumbnails(name, times, { workerUrl, viaRemuxer = false, row, lost = false, bufferSize } = {}) {
-    const { length, read } = await sourceFor(name)
+  async thumbnails(name, times, { workerUrl, viaRemuxer = false, row, lost = false, end, bufferSize } = {}) {
+    const { length, read } = await sourceFor(name, end)
     const make = viaRemuxer ? makeRemuxer : makeThumbnailer
     let failing = false
     const instance = await make({

@@ -608,9 +608,10 @@ test('a seek back hands out no picture that was decoded before it', async ({ pag
 
 test('a jump to a picture that needs others shows the same, whatever was shown before', async ({ page }) => {
   const [first, again] = await page.evaluate(async () => {
-    const bytes = await (await fetch('/media?name=msvideo1.avi')).arrayBuffer()
-    // cut off before its index, which would say what the keyframes are
-    const film = await window.harness.software('msvideo1.avi', { end: new TextDecoder('latin1').decode(bytes).indexOf('idx1') })
+    const bytes = new Uint8Array(await (await fetch('/media?name=msvideo1.avi')).arrayBuffer())
+    // the index calls each of them a keyframe
+    for (let at = new TextDecoder('latin1').decode(bytes).indexOf('idx1') + 12; at < bytes.length; at += 16) bytes[at] = 0x10
+    const film = await window.harness.software('msvideo1.avi', { read: async (offset, size) => bytes.slice(offset, offset + size).buffer })
     const show = async () => {
       await film.seek(0.7)
       return (await film.readVideo({ maxFrames: 1 })).frames.map(({ ptsMs, y }) => [Math.round(ptsMs), y.join('')])
@@ -625,6 +626,29 @@ test('a jump to a picture that needs others shows the same, whatever was shown b
   expect(first[0][0]).toBe(700)
   expect(again).toEqual(first)
 })
+
+for (const name of ['divx3.avi', 'xvid.avi', 'scenes.avi']) {
+  test(`an AVI that lacks its index, as an unfinished download does, jumps like the whole film (${name})`, async ({ page }) => {
+    const [whole, cut] = await page.evaluate(async name => {
+      const bytes = await (await fetch(`/media?name=${name}`)).arrayBuffer()
+      return Promise.all([undefined, new TextDecoder('latin1').decode(bytes).indexOf('idx1')].map(async end => {
+        const film = await window.harness.software(name, { end })
+        const jumps = []
+        try {
+          await film.init()
+          for (const time of [3.9, 9, 7]) {
+            const { pts } = await film.seek(time)
+            const { frames: [{ ptsMs, y }] } = await film.readVideo({ maxFrames: 1 })
+            jumps.push({ sound: Math.round(pts), ptsMs, y: y.join('') })
+          }
+        } finally { await film.destroy() }
+        return { jumps, previews: (await window.harness.thumbnails(name, [9, 7], { end })).shots }
+      }))
+    }, name)
+    expect(whole.jumps[1].sound).toBeGreaterThan(3)
+    expect(cut).toEqual(whole)
+  })
+}
 
 test('the pictures behind some that an AVI left out keep their times after a jump', async ({ page }) => {
   const [whole, after] = await page.evaluate(() => Promise.all([{ from: 3_200 }, { seek: 3.2 }].map(async options =>

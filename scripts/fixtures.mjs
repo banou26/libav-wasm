@@ -270,6 +270,14 @@ export const FIXTURES = [
     args: ['-c:v', encoder, '-pix_fmt', layout, '-g', '5'],
     ...more,
   })),
+  // x264 begins a scene with a picture that only looks like a keyframe
+  ...[['divx3.avi', 'msmpeg4'], ['xvid.avi', 'mpeg4', '-bf', '2'], ['scenes.avi', 'libx264', '-x264-params', 'scenecut=40']].map(([name, ...codec]) => ({
+    name,
+    why: 'its index says where the keyframes are, and an unfinished download has none yet',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(100), '-c:v', ...codec, '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame'],
+  })),
   ...['palette.avi', 'palette.mov'].map(name => ({
     name,
     why: 'a film in 8 bit has its colours in its header, and swscale turns them into those of BT.601, also above SD',
