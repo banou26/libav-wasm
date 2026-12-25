@@ -1463,6 +1463,9 @@ public:
       : 0;
   }
 
+  /** Of the film in seconds, 0 when the file does not say. */
+  double duration_in_seconds() const { return input_format_context->duration == AV_NOPTS_VALUE ? 0 : double(input_format_context->duration) / AV_TIME_BASE; }
+
   /** Whether the file has no picture. Then its times and jumps go by the sound. */
   bool song() const { return video_stream_index < 0; }
 
@@ -2508,8 +2511,7 @@ public:
     info.set("codec", string(avcodec_get_name(stream->codecpar->codec_id)));
     info.set("fps", fps);
     info.set("rotation", rotation());
-    info.set("duration", input_format_context->duration == AV_NOPTS_VALUE
-      ? 0.0 : double(input_format_context->duration) / AV_TIME_BASE);
+    info.set("duration", duration_in_seconds());
     return info;
   }
 
@@ -2803,7 +2805,7 @@ public:
     }
 
     ThumbnailInitResult result;
-    result.duration = (double)input_format_context->duration / (double)AV_TIME_BASE;
+    result.duration = duration_in_seconds();
     result.video_mime_type = video_mime_type;
     result.video_info = video_info();
 
@@ -2871,7 +2873,7 @@ public:
     IOInfo infoObj;
     infoObj.input.formatName  = input_format_context->iformat->name ? input_format_context->iformat->name : "";
     infoObj.input.mimeType    = input_format_context->iformat->mime_type ? input_format_context->iformat->mime_type : "";
-    infoObj.input.duration    = input_format_context->duration == AV_NOPTS_VALUE ? 0 : (double)input_format_context->duration / (double)AV_TIME_BASE;
+    infoObj.input.duration    = duration_in_seconds();
     infoObj.input.video_mime_type = video_mime_type;
     infoObj.input.audio_mime_type = audio_mime_type;
 

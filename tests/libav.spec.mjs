@@ -726,8 +726,9 @@ test.describe('seeking', { tag: '@both' }, () => {
     expect(video).toEqual(Array.from({ length: 30 }, (_, i) => expect.closeTo(i / 10, 3)))
     const { steps } = await page.evaluate(() => window.harness.seek('raw.264', [2.5, 1.5, 0, 2]))
     expect(steps.map(({ pts }) => pts)).toEqual([2, 0, 0, 2])
-    const { shots } = await page.evaluate(() => window.harness.thumbnails('raw.264', [2.5, 1.5]))
+    const { shots, duration } = await page.evaluate(() => window.harness.thumbnails('raw.264', [2.5, 1.5]))
     expect(shots.map(({ r }) => secondFromRed(r))).toEqual([2, 0])
+    expect(duration).toBe(0)
   })
 
   test('a jump to the start begins with the first keyframe, also where others are stored before their time', async ({ page }) => {

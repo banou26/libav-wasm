@@ -268,6 +268,7 @@ export interface RemuxerInstance {
 export type Remuxer = {
   new(options: RemuxerInstanceOptions): RemuxerInstance
   initThumbnail: (read: WASMReadFunction) => Promise<{
+    /** In seconds, and 0 when the file does not say. */
     duration: number
     videoInfo: VideoInfo
     videoMimeType: string
