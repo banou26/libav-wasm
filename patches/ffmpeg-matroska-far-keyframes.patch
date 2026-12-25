@@ -1,0 +1,19 @@
+A film in Matroska with one keyframe, as a webcam or a screen recorder makes, was read to its end to open it, and once more for every jump.
+FFmpeg looks behind the last keyframe that it knows for one that the index lacks, and stopped only when it found one, however far behind
+the wanted place. It stops at that place now. An index that is known to be broken is left as it was, since FFmpeg does not trust its last
+entry. Still the case in FFmpeg 9.1.
+
+--- a/libavformat/matroskadec.c
++++ b/libavformat/matroskadec.c
+@@ -4371,6 +4371,11 @@
+             matroska_clear_queue(matroska);
+             if (matroska_parse_cluster(matroska) < 0)
+                 break;
++            /* A keyframe stored after a picture is shown after it too. */
++            if (index >= 0 && matroska->cues_parsing_deferred >= 0 && matroska->queue.tail &&
++                matroska->queue.tail->pkt.stream_index == stream_index &&
++                FFMAX(matroska->queue.tail->pkt.pts, matroska->queue.tail->pkt.dts) > timestamp)
++                break;
+         }
+     }
+ 

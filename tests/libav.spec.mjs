@@ -818,6 +818,18 @@ test.describe('seeking', { tag: '@both' }, () => {
     })
   }
 
+  test('a jump behind the last keyframe of a film reads no further than it leads', async ({ page }) => {
+    await open(page)
+    const { length, steps } = await page.evaluate(() => window.harness.seek('one-keyframe.mkv', [4, 1], { bufferSize: 16_384 }))
+    for (const { pts, offsets } of steps) {
+      expect(pts).toBeCloseTo(0, 2)
+      expect(Math.max(...offsets) / length, `read at ${offsets} of ${length}`).toBeLessThan(0.5)
+    }
+    // where no index lists the keyframes, they are still found on the way
+    const { steps: found } = await page.evaluate(() => window.harness.seek('no-index.mkv', [15, 19.5, 3]))
+    expect(found.map(({ pts }) => pts)).toEqual([14, 18, 2].map((pts) => expect.closeTo(pts, 2)))
+  })
+
   // beside its picture, and alone
   for (const video of ['passthrough', 'software']) {
     test(`the sound of a place comes with it, also when the film holds it long before its picture (${video})`, async ({ page }) => {

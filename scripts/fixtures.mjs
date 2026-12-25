@@ -950,6 +950,21 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-crf', '40', '-b:v', '0', '-pix_fmt', 'yuv420p', '-c:a', 'libopus'],
   },
   {
+    name: 'one-keyframe.mkv',
+    why: 'a webcam sends one keyframe, and FFmpeg looks in all that follows for a later one',
+    seconds: 20,
+    inputs: inputs(),
+    args: [...encode(1000), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
+    name: 'no-index.mkv',
+    why: 'a recording handed out as it is made lists its keyframes nowhere',
+    seconds: 20,
+    inputs: ['-i', join(FIXTURE_DIR, 'h264-aac.mkv')],
+    maps: ['-map', '0'],
+    args: ['-c', 'copy', '-live', '1'],
+  },
+  {
     name: 'recorded.webm',
     why: 'a browser that hands out a recording piece by piece names no length in it, and only the last block tells that',
     seconds: 20,
