@@ -1,0 +1,58 @@
+Two kinds of films in Matroska did not play at all. FFmpeg goes only to places in the index, and theirs is empty, so not even the start could
+be reached again:
+- One that marks no picture as a keyframe. The first one of each cluster counts as one then. Where FFmpeg has a parser for the codec, that
+  one knows better.
+- One whose pictures all lie before the time 0, which leaves them without a time. A jump leads to the start of it.
+Still the case in FFmpeg 9.1.
+
+--- a/libavformat/matroskadec.c
++++ b/libavformat/matroskadec.c
+@@ -431,6 +431,9 @@ typedef struct MatroskaDemuxContext {
+     /* File has a CUES element, but we defer parsing until it is needed. */
+     int cues_parsing_deferred;
+ 
++    /* Not 0 where no picture is marked as a keyframe: the last cluster that one was read in, or 1 */
++    int64_t unmarked_pos;
++
+     /* Level1 elements and whether they were read yet */
+     MatroskaLevel1Element level1_elems[64];
+     int num_level1_elems;
+@@ -4155,6 +4158,10 @@ static int matroska_parse_block(MatroskaDemuxContext *matroska, AVBufferRef *buf
+     size      -= 3;
+     if (is_keyframe == -1)
+         is_keyframe = flags & 0x80 ? AV_PKT_FLAG_KEY : 0;
++    if (matroska->unmarked_pos && matroska->unmarked_pos != cluster_pos && track->type == MATROSKA_TRACK_TYPE_VIDEO) {
++        matroska->unmarked_pos = is_keyframe ? 0 : cluster_pos;
++        is_keyframe = AV_PKT_FLAG_KEY;
++    }
+ 
+     if (cluster_time != (uint64_t) -1 &&
+         (block_time >= 0 || cluster_time >= -block_time)) {
+@@ -4175,7 +4182,7 @@ static int matroska_parse_block(MatroskaDemuxContext *matroska, AVBufferRef *buf
+         // Compare signed timecodes. Timecode may be negative due to codec delay
+         // offset. We don't support timestamps greater than int64_t anyway - see
+         // AVPacket's pts.
+-        if ((int64_t)timecode < (int64_t)matroska->skip_to_timecode)
++        if (timecode != AV_NOPTS_VALUE && (int64_t)timecode < (int64_t)matroska->skip_to_timecode)
+             return res;
+         if (is_keyframe)
+             matroska->skip_to_keyframe = 0;
+@@ -4348,6 +4355,10 @@ static int matroska_read_seek(AVFormatContext *s, int stream_index,
+         matroska_parse_cues(matroska);
+     }
+ 
++    if (!sti->nb_index_entries && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
++        matroska->unmarked_pos = 1;
++        av_add_index_entry(st, ffformatcontext(s)->data_offset, 0, 0, 0, AVINDEX_KEYFRAME);
++    }
+     if (!sti->nb_index_entries)
+         goto err;
+     timestamp = FFMAX(timestamp, sti->index_entries[0].timestamp);
+@@ -4386,6 +4397,7 @@ static int matroska_read_seek(AVFormatContext *s, int stream_index,
+         matroska->skip_to_timecode = sti->index_entries[index].timestamp;
+     }
+     matroska->skip_to_keyframe = 1;
++    matroska->unmarked_pos     = !!matroska->unmarked_pos;
+     matroska->done             = 0;
+     avpriv_update_cur_dts(s, st, sti->index_entries[index].timestamp);
+     return 0;

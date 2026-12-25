@@ -703,6 +703,16 @@ test('a film that begins without a keyframe shows its first keyframe at the time
   expect(first).toEqual(Array(6).fill(1_500))
 })
 
+test('a film in Matroska plays though it marks no keyframe or lies before its start, and jumps to where the first one can', async ({ page }) => {
+  const [unmarked, early, jump] = await page.evaluate(() => Promise.all([
+    ['unmarked.mkv', {}], ['before-start.mkv', {}], ['unmarked.mkv', { seek: 7 }],
+  ].map(async film => (await window.harness.follow(...film)).pictures.map(({ ptsMs }) => ptsMs))))
+  const times = Array.from({ length: 100 }, (_, i) => i * 100)
+  expect(unmarked).toEqual(times)
+  expect(early).toEqual(times)
+  expect(jump).toEqual(times.slice(70))
+})
+
 test('a film that was trimmed without encoding begins where it was cut', async ({ page }) => {
   const [whole, trimmed] = await page.evaluate(() => Promise.all(['h264-bframes-aac.mkv', 'trimmed.mp4'].map(async name =>
     (await window.harness.follow(name, {})).pictures)))

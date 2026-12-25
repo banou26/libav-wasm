@@ -370,6 +370,10 @@ test.describe('remuxing', () => {
     expect(pictures[0].ptsMs).toBe(7000)
     const { shots } = await page.evaluate((name) => window.harness.thumbnails(name, [7]), name)
     expect(secondFromRed(shots[0].r)).toBe(6)
+
+    // the packet it calls one at 1.5 s holds no picture
+    const { pictures: [behind] } = await page.evaluate(() => window.harness.follow('marked-message.mkv', { seek: 1.8, first: true }))
+    expect(behind.ptsMs).toBe(1800)
   })
 
   test('supportedAudioCodecs and makeRemuxer probe ManagedMediaSource when MediaSource is absent', async ({ page }) => {

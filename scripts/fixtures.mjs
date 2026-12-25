@@ -686,6 +686,18 @@ export const FIXTURES = [
       '-c:a', 'aac',
     ],
   },
+  ...[
+    ['unmarked.mkv', 'marks no keyframe and has no list of them', (bytes, block) => { bytes[block + 3] &= 0x7f }],
+    ['before-start.mkv', 'all of it lies before the time 0', (bytes, block) => { bytes.writeInt16BE(bytes.readInt16BE(block + 1) - 20_000, block + 1) }],
+    ['marked-message.mkv', 'marks packets as keyframes that hold a message and no picture', (bytes, block) => {
+      if (bytes[block] === 0x81 && bytes.readInt16BE(block + 1) === 1500) { bytes[block + 3] |= 0x80; bytes[block + 8] = 6 }
+    }],
+  ].map(([name, why, changeBlock]) => ({
+    name, why, changeBlock,
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  })),
   {
     name: 'recording.mkv',
     why: 'begins anywhere, here with such a keyframe, so the pictures behind it lie before 0',
@@ -1357,6 +1369,17 @@ const layerHevc = async (path) => {
   await writeFile(path, bytes)
 }
 
+/** Changes each block of a Matroska film, and leaves out what comes behind the last one, its list of keyframes, and the element that says where that is. */
+const changeBlocks = async (path, changeBlock) => {
+  const bytes = await readFile(path)
+  const [segment] = children(bytes, 0, bytes.length, MATROSKA.segment)
+  bytes[segment.data + 3] ^= 1
+  const clusters = children(bytes, segment.data, segment.end, MATROSKA.cluster)
+  for (const cluster of clusters)
+    for (const { data } of children(bytes, cluster.data, cluster.end, MATROSKA.simpleBlock)) changeBlock(bytes, data)
+  await writeFile(path, bytes.subarray(0, clusters.at(-1).end))
+}
+
 /** Leaves the time of every second picture out of its header, as a transport stream does that keeps both fields together. */
 const timePairs = async (path) => {
   const bytes = await readFile(path)
@@ -1633,6 +1656,7 @@ const build = async (fixture) => {
   if (fixture.dropFrameRate) await dropFrameRate(target)
   if (fixture.dropOpusHeader) await dropOpusHeader(target)
   if (fixture.layerHevc) await layerHevc(target)
+  if (fixture.changeBlock) await changeBlocks(target, fixture.changeBlock)
   if (fixture.timePairs) await timePairs(target)
   if (fixture.shiftSound) await shiftSound(target)
   if (fixture.cuts) await cutParts(target, fixture.cuts)
