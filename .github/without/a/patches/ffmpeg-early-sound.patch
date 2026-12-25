@@ -1,0 +1,48 @@
+The sound of a film can lie 10 s and more before its pictures: FFmpeg's muxer waits no longer for an encoder that keeps
+pictures to itself, as SVT-AV1 does on many cores. FFmpeg reads an MP4 in the order of the file only while its tracks are
+within a second of each other. Beyond that it goes back and forth between them for every picture, and reads 5.7 GB to play
+75 MB. Sound that comes first in the file may be 30 s ahead now. Still the case in FFmpeg 9.1.
+
+A recording in fragments of some seconds, as OBS, ffmpeg and Chrome write them, has the pictures of each first and its sound
+behind them, and 627 MB were read to play 51 MB of one. The sample that lies where the reader is comes first now, the pictures
+of a fragment may be 2 s ahead, and what is fetched from behind them comes in reads of 256 KB: 62 MB.
+
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -10375,6 +10375,8 @@
+     int i;
+     MOVContext *mov = s->priv_data;
+     int no_interleave = !mov->interleaved_read || !(s->pb->seekable & AVIO_SEEKABLE_NORMAL);
++    const int64_t at = avio_tell(s->pb);
++    int64_t next = INT64_MAX;
+     for (i = 0; i < s->nb_streams; i++) {
+         AVStream *avst = s->streams[i];
+         FFStream *const avsti = ffstream(avst);
+@@ -10383,18 +10385,25 @@
+             AVIndexEntry *current_sample = &avsti->index_entries[msc->current_sample];
+             int64_t dts = av_rescale(current_sample->timestamp, AV_TIME_BASE, msc->time_scale);
+             uint64_t dtsdiff = best_dts > dts ? best_dts - (uint64_t)dts : ((uint64_t)dts - best_dts);
++            /* the one that lies where the reader is comes first, and otherwise the one that lies before the other. How far it may be ahead */
++            AVStream *first = !sample || current_sample->pos == at || sample->pos != at && current_sample->pos < sample->pos ? avst : *st;
++            uint64_t lead = (first->codecpar->codec_type == AVMEDIA_TYPE_AUDIO ? 30 : 1) * (uint64_t)AV_TIME_BASE;
+             av_log(s, AV_LOG_TRACE, "stream %d, sample %d, dts %"PRId64"\n", i, msc->current_sample, dts);
+             if (!sample || (no_interleave && current_sample->pos < sample->pos) ||
+                 ((s->pb->seekable & AVIO_SEEKABLE_NORMAL) &&
+                  ((msc->pb != s->pb && dts < best_dts) || (msc->pb == s->pb && dts != AV_NOPTS_VALUE &&
+-                 ((dtsdiff <= AV_TIME_BASE && current_sample->pos < sample->pos) ||
+-                  (dtsdiff > AV_TIME_BASE && dts < best_dts)))))) {
++                 ((dtsdiff <= lead && first == avst) ||
++                  (dtsdiff > lead && dts < best_dts)))))) {
+                 sample = current_sample;
+                 best_dts = dts;
+                 *st = avst;
+             }
++            next = FFMIN(next, current_sample->pos);
+         }
+     }
++    /* what is fetched from behind the others is little, and then the reader comes back */
++    if (sample && ffiocontext(s->pb)->orig_buffer_size)
++        s->pb->buffer_size = FFMIN(ffiocontext(s->pb)->orig_buffer_size, sample->pos > next ? 1 << 18 : INT_MAX);
+     return sample;
+ }
+ 
