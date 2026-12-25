@@ -290,22 +290,29 @@ test('an audio switch asked for right after a seek waits for the next one', asyn
   expect(after).toBeGreaterThan(during * 1.5)
 })
 
-test('backpressure retains the packet at the video queue boundary', async ({ page }) => {
-  const result = await page.evaluate(async () => {
-    const r = await window.harness.software('raw-queue.nut')
+test('the sound of a film with heavy pictures stays most of a second ahead of them, and no picture is lost where their queue is full', async ({ page }) => {
+  const { ahead, times, finished } = await page.evaluate(async () => {
+    const film = await window.harness.software('raw-queue.nut')
     try {
-      await r.init()
-      const blocked = await r.read()
-      let count = 0, finished = false
-      for (let i = 0; i < 20 && !finished; ++i) {
-        const batch = await r.readVideo({ maxFrames: 6 })
-        count += batch.frames.length
-        finished = batch.finished
+      await film.init()
+      const ahead = [], times = []
+      let heard = 0, sound = {}, pictures = {}
+      for (let i = 0; i < 40 && !pictures.finished; i++) {
+        do {
+          sound = await film.read()
+          if (sound.data.byteLength) heard = sound.pts + sound.duration
+        } while (!sound.finished && !sound.backpressure)
+        if (!sound.finished) ahead.push(heard - (times.at(-1) ?? 0) / 1000)
+        pictures = await film.readVideo({ maxFrames: 3 })
+        times.push(...pictures.frames.map(({ ptsMs }) => ptsMs))
       }
-      return { blocked: blocked.backpressure, count, finished, audioDone: (await r.read()).finished }
-    } finally { await r.destroy() }
+      return { ahead, times, finished: [sound.finished, pictures.finished] }
+    } finally { await film.destroy() }
   })
-  expect(result).toEqual({ blocked: true, count: 75, finished: true, audioDone: true })
+  expect(ahead.length).toBeGreaterThan(3)
+  expect(Math.min(...ahead), ahead.join()).toBeGreaterThan(0.78)
+  expect(times.map(Math.round)).toEqual(Array.from({ length: 48 }, (_, i) => Math.round(i * 1000 / 30)))
+  expect(finished).toEqual([true, true])
 })
 
 test('seek and destroy cancel stalled input without reentering a suspended demuxer', { tag: '@both' }, async ({ page }) => {

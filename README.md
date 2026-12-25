@@ -111,8 +111,9 @@ const afterSeek = await session.seek(90) // seconds in both modes
 - With no audio, init data is empty and `readVideo()` can drive the whole file. Use `read()`
   for subtitle events even on silent files. Its `pts` and `duration` remain in seconds.
 - Each reader can advance the same input. A reader queues compressed packets for the other
-  (32 MiB or 16,384 packets per queue). On `backpressure: true`, consume the returned data,
-  drain the other reader and retry. Each reader reports its own `finished` flag.
+  (32 MiB or 16,384 packets per queue, and up to 128 MiB of pictures that last less than a
+  second). On `backpressure: true`, consume the returned data, drain the other reader and
+  retry. Each reader reports its own `finished` flag.
 - `readVideo()` returns up to `maxFrames` frames (default 1) in presentation order, stopping
   before `untilMs` if supplied or after reaching 32 MiB of decoded pixels. An empty batch
   can mean the next frame is at the time limit.

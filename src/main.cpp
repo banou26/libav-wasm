@@ -336,6 +336,8 @@ public:
     }
   };
   static constexpr size_t QUEUE_BYTES = 32 * 1024 * 1024;
+  /** For pictures that last less than a second, since the sound beside them is all that a player has in hand, and for the search for a keyframe. */
+  static constexpr size_t MOST_QUEUE_BYTES = 4 * QUEUE_BYTES;
   PacketQueue video_packets, audio_packets;
   Packet blocked_packet;
   /** Whether this film is known to have sound that lies ahead of its pictures. */
@@ -2020,8 +2022,14 @@ public:
     return packet && packet->data && packet->size > 0;
   }
 
+  /** How much of the film the pictures that wait are. */
+  double queued_seconds() {
+    const auto& queue = video_packets.packets;
+    return queue.empty() ? 0 : (newest_ms - packet_ms(queue.front().get())) / 1000;
+  }
+
   // The two readers share one cursor. A packet that finds the queue of its reader full waits beside it.
-  int queue_packet(size_t video_limit = QUEUE_BYTES) {
+  int queue_packet(bool looking = false) {
     if (demux_eof) return AVERROR_EOF;
     for (;;) {
       Packet pkt = std::move(blocked_packet);
@@ -2049,7 +2057,8 @@ public:
       bool is_video = index == video_stream_index;
       if (!is_video && index != audio_index &&
           input_format_context->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) continue;
-      if (is_video ? video_packets.push(pkt, video_limit) : audio_packets.push(pkt, QUEUE_BYTES)) return 0;
+      const bool more = is_video && (looking || queued_seconds() < 1);
+      if ((is_video ? video_packets : audio_packets).push(pkt, more ? MOST_QUEUE_BYTES : QUEUE_BYTES)) return 0;
       blocked_packet = std::move(pkt);
       return AVERROR(ENOBUFS);
     }
@@ -2253,7 +2262,7 @@ public:
     const int64_t bytes = input->bytes_read;
     for (size_t i = 1; look; ++i) {
       while (i >= queue.size() && (input->bytes_read == bytes || emscripten_get_now() - started < BUSY_MS) &&
-             (ret = queue_packet(4 * QUEUE_BYTES)) >= 0);
+             (ret = queue_packet(true)) >= 0);
       // the packets after one that sets up the decoder anew need it
       if (i >= queue.size() || av_packet_get_side_data(queue[i - 1].get(), AV_PKT_DATA_NEW_EXTRADATA, nullptr)) break;
       const double ahead = packet_ms(queue[i].get()) - from_ms;
@@ -3261,7 +3270,8 @@ public:
 
     while (true) {
       if (output_finalized) { finished = true; break; }
-      if (sound_alone && frag_open && frag_seconds >= sound_fragment_seconds()) {
+      // Beside a full queue of pictures the rest of a second of sound only comes once some of them are taken
+      if (sound_alone && frag_open && frag_seconds >= (backpressure ? min(FRAGMENT_SECONDS, queued_seconds() / 5) : sound_fragment_seconds())) {
         if (av_interleaved_write_frame(output_format_context, nullptr) < 0 ||
             av_write_frame(output_format_context, nullptr) < 0)
           throw runtime_error("Could not flush audio fragment");
@@ -3287,8 +3297,8 @@ public:
         if (software) {
           ret = next_packet(false, packet);
           if (ret == AVERROR(ENOBUFS)) {
-            backpressure = true;
-            break;
+            if (exchange(backpressure, true)) break;
+            continue;
           }
         } else {
           packet = av_packet_alloc();

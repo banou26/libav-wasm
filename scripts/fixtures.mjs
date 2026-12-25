@@ -279,11 +279,10 @@ export const FIXTURES = [
   })),
   {
     name: 'raw-queue.nut',
-    why: 'more than 32 MiB of raw packets, forcing read to yield to readVideo',
-    seconds: 3,
-    inputs: inputs('640x480', 25),
-    maps: ['-map', '0:v'],
-    args: ['-c:v', 'rawvideo', '-pix_fmt', 'yuv420p'],
+    why: 'a second of its pictures is more than the 32 MiB that a reader of the sound may keep of lighter ones',
+    seconds: 1.6,
+    inputs: inputs('1280x720', 30),
+    args: ['-c:v', 'rawvideo', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
     name: 'h264-aac.mkv',
