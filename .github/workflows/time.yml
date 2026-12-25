@@ -26,11 +26,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: npx playwright install --with-deps chromium firefox
+      - run: npx playwright install --with-deps chromium webkit
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: gh run download "$(cat speed/run)" -R ${{ github.repository }} -p 'build-*' -D builds
         env:
           GH_TOKEN: ${{ github.token }}
       - run: lscpu | grep 'Model name'; bash speed/films.sh
-      - run: node speed/time.mjs chromium 3 builds films/{hevc,h264,vp9,mpeg,prores,cineform,dnxhr,ffv1}*
-      - run: node speed/time.mjs firefox 2 builds films/{hevc,h264,vp9,mpeg,prores,cineform,dnxhr,ffv1}*
+      - run: node speed/time.mjs chromium 4 builds films/hevc*
+      - run: node speed/time.mjs webkit 2 builds films/hevc-10bit.mkv

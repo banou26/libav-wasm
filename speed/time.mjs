@@ -1,5 +1,5 @@
 // time.mjs <engine> <rounds> <folder of builds> <film>...: milliseconds for a picture with each build, the best round of each, the builds taking turns
-import { chromium, firefox } from '@playwright/test'
+import { chromium, webkit } from '@playwright/test'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { readdirSync } from 'node:fs'
@@ -16,7 +16,7 @@ const server = createServer(async (request, answer) => {
 }).listen(0)
 await new Promise(done => server.on('listening', done))
 const builds = readdirSync(folder).filter(name => name.startsWith('build-')).sort((a, b) => (b === 'build-now') - (a === 'build-now'))
-const browser = await { chromium, firefox }[engine].launch({ headless: true, ...engine === 'chromium' ? { args: ['--mute-audio'] } : { firefoxUserPrefs: { 'media.volume_scale': '0.0' } } })
+const browser = await { chromium, webkit }[engine].launch({ headless: true, ...engine === 'chromium' ? { args: ['--mute-audio'] } : {} })
 console.log(engine, browser.version())
 const table = {}
 for (const [number, film] of films.entries()) {
