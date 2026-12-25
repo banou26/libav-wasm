@@ -909,6 +909,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-x264-params', 'rc-lookahead=60', '-c:a', 'aac', '-max_interleave_delta', '1'],
   },
   {
+    name: 'slides.mp4',
+    why: 'pictures 12 s apart, all of them in its index',
+    seconds: 48,
+    inputs: inputs(undefined, '1/12'),
+    args: [...encode(1), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
     name: 'empty-track.mkv',
     why: 'a clip of half a second whose sound track has nothing in it, so there is no index of it either',
     seconds: 0.5,
@@ -937,6 +944,10 @@ export const FIXTURES = [
     ],
   },
   ...[
+    ['recording-apart.mp4', 'whose picture and sound have fragments of their own', '+frag_keyframe+separate_moof'],
+    ['recording-short.mp4', 'in fragments that begin between its keyframes', '', '-frag_duration', '300000'],
+    ['recording-listed.mp4', 'with a list of its fragments', '+frag_keyframe+global_sidx'],
+    ['recording-dash.mp4', 'with a list before each fragment', '+frag_keyframe+dash'],
     ['recording-early.mp4', 'whose pictures can be shown before they are decoded', '+frag_keyframe+negative_cts_offsets'],
   ].map(([name, why, flags, ...more]) => ({
     name,
@@ -946,6 +957,15 @@ export const FIXTURES = [
     maps: ['-map', '0:a', '-map', '0:v'],
     args: ['-c', 'copy', '-movflags', `delay_moov+default_base_moof${flags}`, ...more],
   })),
+  {
+    name: 'recording-ahead.mp4',
+    why: 'the same in fragments for each track, with the sound 0.3 s ahead of the pictures in the file, as a recorder can store it',
+    seconds: 24,
+    inputs: ['-itsoffset', '0.3', '-i', join(FIXTURE_DIR, 'recording.mp4'), '-i', join(FIXTURE_DIR, 'recording.mp4')],
+    maps: ['-map', '1:a', '-map', '0:v'],
+    args: ['-c', 'copy', '-movflags', 'delay_moov+default_base_moof+frag_keyframe+separate_moof'],
+    startTogether: true,
+  },
   {
     name: 'left-out.avi',
     why: 'a recorder was too slow for half a second of pictures before the keyframe at 1.9 s. An AVI has an empty packet for each',
@@ -1403,6 +1423,14 @@ const spreadSound = async (path, seconds) => {
   await writeFile(path, Buffer.concat([...front, index, data.subarray(0, 18), ...all]))
 }
 
+/** An mp4 without the time that its edit list holds a track back by. */
+const startTogether = async (path) => {
+  const file = await readFile(path)
+  // each part of the list has a length and a place in the track, -1 for none
+  for (let at = 0; (at = file.indexOf('elst', at + 1)) > 0;) if (file.readInt32BE(at + 16) === -1) file.writeUInt32BE(0, at + 12)
+  await writeFile(path, file)
+}
+
 const build = async (fixture) => {
   const target = join(FIXTURE_DIR, fixture.name)
   if (fixture.bytes) {
@@ -1472,6 +1500,7 @@ const build = async (fixture) => {
   if (fixture.cuts) await cutParts(target, fixture.cuts)
   if (fixture.packHeader) await packHeader(target)
   if (fixture.spreadSound) await spreadSound(target, fixture.seconds)
+  if (fixture.startTogether) await startTogether(target)
   if (fixture.prepend) await writeFile(target, Buffer.concat([Buffer.from(fixture.prepend), await readFile(target)]))
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }

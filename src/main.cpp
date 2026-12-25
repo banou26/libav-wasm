@@ -1514,12 +1514,20 @@ public:
     return 0;
   }
 
-  /** Without the ones that a trimmed film hides. */
+  /** Whether it is an mp4 in fragments. Its index has the pictures of those that were read: the first, the last for its length, and where a jump led. */
+  bool in_fragments() const {
+    int64_t count = 0;
+    return av_opt_get_int(input_format_context, "nb_fragments", AV_OPT_SEARCH_CHILDREN, &count) >= 0 && count > 0;
+  }
+
+  /** Without the ones that a trimmed film hides, and in fragments up to the first gap: a picture 10 s behind the one before it has others in between. */
   std::vector<Index> list_keyframes(AVStream* stream) {
     std::vector<Index> keyframes;
     const int64_t delay = index_delay(stream);
+    const int64_t gap = in_fragments() ? av_rescale_q(10, { 1, 1 }, stream->time_base) : INT64_MAX;
     for (int i = 0; i < avformat_index_get_entries_count(stream); i++) {
       const AVIndexEntry* entry = avformat_index_get_entry(stream, i);
+      if (i && entry->timestamp - avformat_index_get_entry(stream, i - 1)->timestamp > gap) break;
       if (!(entry->flags & AVINDEX_KEYFRAME) || entry->flags & AVINDEX_DISCARD_FRAME) continue;
       Index index;
       index.index = i;
@@ -1954,10 +1962,9 @@ public:
     // offset_in is the difference. Without it a file whose clock starts at 600s answers every seek with
     // the beginning of the file, since every target asked for is far behind where the content begins.
     int64_t seek_target = offset_in(video_stream->time_base) + llrint(timestamp / av_q2d(video_stream->time_base));
-    // In an mp4 the last picture before the next keyframe. FFmpeg takes the delay off the target: not at all in a film of fragments,
-    // and twice where pictures are stored with negative offsets. And for a target within the open group behind a keyframe it goes
-    // to the keyframe before.
-    if (const int64_t delay = index_delay(video_stream)) {
+    // In an mp4 the last picture before the next keyframe. FFmpeg takes the delay off the target, twice where pictures are stored with
+    // negative offsets, and for one within the open group behind a keyframe it goes to the keyframe before. In fragments our patch does it.
+    if (const int64_t delay = in_fragments() ? 0 : index_delay(video_stream)) {
       const int next = av_index_search_timestamp(video_stream, seek_target - delay + 1, 0);
       const int last = (next < 0 ? avformat_index_get_entries_count(video_stream) : next) - 1;
       if (last >= 0) seek_target = max(seek_target, avformat_index_get_entry(video_stream, last)->timestamp);

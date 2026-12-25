@@ -147,6 +147,10 @@ export interface ThumbnailDecodeResult {
   cancelled: boolean
 }
 
+/**
+ * A keyframe that the file names by itself, by its time in seconds and its place in bytes. A file without such a list, as a transport stream or an
+ * mp4 in fragments, has only its first ones or none.
+ */
 export type Index = {
   index: number
   timestamp: number

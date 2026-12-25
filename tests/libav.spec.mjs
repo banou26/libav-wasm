@@ -403,6 +403,22 @@ test('an mp4 whose sound lies long before its pictures is read once, and not bac
   expect(offsets.filter((offset, i) => offset < offsets[i - 1]).length, `read at ${offsets}`).toBeLessThan(4)
 })
 
+test('a recording in fragments plays without being read to its end first', async ({ page }) => {
+  await open(page)
+  const offsets = await page.evaluate(() => window.harness.openReads('recording.mp4', 65_536))
+  // how long it is stands in its last fragment, somewhere in the last megabyte of 3.7
+  expect(offsets.filter((offset) => offset > 1e6 && offset < 2.5e6), `read at ${offsets}`).toEqual([])
+  expect(Math.max(...offsets)).toBeGreaterThan(3e6)
+})
+
+test('a jump in a film in fragments reads back to a keyframe, and not all from the start', async ({ page }) => {
+  await open(page)
+  const { steps: [{ pts, offsets }] } = await page.evaluate(() => window.harness.seek('recording-short.mp4', [15.7], { bufferSize: 65_536 }))
+  expect(pts).toBeCloseTo(15, 1)
+  // 4 s back at 160 KB each
+  expect(offsets.filter((offset) => offset < 1.3e6), `read at ${offsets}`).toEqual([])
+})
+
 test('a reader that answers more than it was asked for changes nothing', async ({ page }) => {
   await open(page)
   const [exact, overlong] = await page.evaluate(async () => [
@@ -792,6 +808,20 @@ test.describe('the timeline', () => {
     })
   }
 
+  for (const kind of ['', '-apart', '-ahead', '-short', '-listed', '-dash']) {
+    test(`a jump in a film in fragments leads to the last keyframe before it and its sound (recording${kind}.mp4)`, async ({ page }) => {
+      await open(page)
+      const name = `recording${kind}.mp4`
+      for (const target of [15.7, 7.3, 23.9, 0]) {
+        const { audio, video } = await page.evaluate(([name, target]) => window.harness.timeline(name, { target }), [name, target])
+        expect(video[0], `the picture after a jump to ${target}`).toBeCloseTo(Math.floor(target), 2)
+        // from where the picture is decoded, two pictures before
+        expect(Math.floor(target) - audio[0], `the sound after a jump to ${target}`).toBeLessThan(0.3)
+        expect(audio[0], `the sound after a jump to ${target}`).toBeLessThanOrEqual(Math.floor(target))
+      }
+    })
+  }
+
   test('a recording is whole when its clock starts again on the way', async ({ page }) => {
     await open(page)
     const { video, audio } = await page.evaluate(() => window.harness.timeline('clock-again.ts', { reads: 100 }))
@@ -1147,6 +1177,34 @@ test.describe('thumbnails', () => {
       expect(shots.map(({ t, r }) => [t.toFixed(1), secondFromRed(r)])).toEqual([0, 2, 4, 6, 8].map((second) => [second.toFixed(1), second]))
     })
   }
+
+  // of which only the first fragments are known, and the last. Those of the second one begin between its keyframes
+  for (const name of ['recording.mp4', 'recording-short.mp4']) {
+    test(`the list of keyframes of a film in fragments ends before the first gap, and each place has its preview (${name})`, async ({ page }) => {
+      await open(page)
+      const { duration, shots: listed } = await page.evaluate((name) => window.harness.thumbnails(name), name)
+      expect(duration).toBeCloseTo(24, 0)
+      expect(listed.map(({ t, r }) => [Math.round(t * 10) / 10, secondFromRed(r)])).toEqual(listed.map((_, i) => [i, i]))
+      expect(listed.length).toBeLessThan(12)
+      const { shots } = await page.evaluate((name) => window.harness.thumbnails(name, [12.5, 13.8, 3.2, 15, 23.9]), name)
+      expect(shots.map(({ r }) => secondFromRed(r))).toEqual([12, 13, 3, 15, 23])
+    })
+  }
+
+  // one says nothing of the 0.2 s that its pictures are shown after they are decoded, and an edit list cuts 9 s from the other
+  for (const [name, places] of [['reordered-fragments.mp4', [[1.9, 0], [2.1, 2], [7.9, 6]]], ['trimmed.mp4', [[0.9, 0], [5, 10]]]]) {
+    test(`a place in a film in fragments has the preview of the keyframe before it (${name})`, async ({ page }) => {
+      await open(page)
+      const { shots } = await page.evaluate(([name, times]) => window.harness.thumbnails(name, times), [name, places.map(([time]) => time)])
+      expect(shots.map(({ t, r }) => [t, secondFromRed(r)])).toEqual(places)
+    })
+  }
+
+  test('the list of keyframes has all of a film in one piece, however far apart', async ({ page }) => {
+    await open(page)
+    const { shots } = await page.evaluate(() => window.harness.thumbnails('slides.mp4'))
+    expect(shots.map(({ t, r }) => [Math.round(t), secondFromRed(r)])).toEqual([0, 12, 24, 36].map((second) => [second, second]))
+  })
 
   test('the list of keyframes has none that a trimmed film hides', async ({ page }) => {
     await open(page)
