@@ -460,6 +460,29 @@ window.harness = {
     } finally { await remuxer.destroy() }
   },
 
+  /** What an app gets that reads a film to its end and goes on after the n-th read has failed. */
+  async readOn(name, n = Infinity) {
+    const { length, read } = await sourceFor(name)
+    let left = Infinity
+    const source = async (offset, size) => {
+      if (!left--) throw new Error('lost')
+      return read(offset, size)
+    }
+    const remuxer = await makeRemuxer({ ...common(length, source), bufferSize: 65_536 })
+    try {
+      await remuxer.init()
+      left = n
+      const got = { failures: [], end: 0, finished: false }
+      for (let i = 0; i < 200 && !got.finished; i++) {
+        const { pts = 0, duration = 0, finished = false, failure } = await remuxer.read().catch(({ message }) => ({ failure: message }))
+        if (failure) got.failures.push(failure)
+        got.end = Math.max(got.end, pts + duration)
+        got.finished = finished
+      }
+      return got
+    } finally { await remuxer.destroy() }
+  },
+
   async attachments(name) {
     const { length, read } = await sourceFor(name)
     const remuxer = await makeRemuxer(common(length, read))

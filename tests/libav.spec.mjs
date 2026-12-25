@@ -419,6 +419,20 @@ test('a jump in a film in fragments reads back to a keyframe, and not all from t
   expect(offsets.filter((offset) => offset < 1.3e6), `read at ${offsets}`).toEqual([])
 })
 
+for (const name of ['recording.mp4', 'h264-aac.mkv']) {
+  test(`an app that reads on after a lost read gets the rest of the film (${name})`, async ({ page }) => {
+    await open(page)
+    const whole = await page.evaluate((name) => window.harness.readOn(name), name)
+    expect(whole).toMatchObject({ failures: [], finished: true })
+    for (let n = 0; n < 6; n++) {
+      const { failures, finished, end } = await page.evaluate(([name, n]) => window.harness.readOn(name, n), [name, n])
+      // Matroska passes over what is missing, and says nothing
+      expect(failures.length, `read ${n}: ${failures}`).toBeLessThan(2)
+      expect([finished, end], `read ${n}`).toEqual([true, expect.closeTo(whole.end, 0)])
+    }
+  })
+}
+
 test('a reader that answers more than it was asked for changes nothing', async ({ page }) => {
   await open(page)
   const [exact, overlong] = await page.evaluate(async () => [

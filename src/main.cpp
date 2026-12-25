@@ -2419,6 +2419,7 @@ public:
     resolved_promise.await();
     if (!software || !video_frame) throw runtime_error("readVideo requires init with video: 'software'");
     read_data_function = read_function;
+    forget_failed_read();
     const auto base = input_format_context->streams[video_stream_index]->time_base;
     const bool following = from_ms > -INFINITY;
     const double started = emscripten_get_now();
@@ -3240,6 +3241,7 @@ public:
     resolved_promise.await();
 
     read_data_function = read_function;
+    forget_failed_read();
 
     write_vector.clear();
     subtitles.clear();
