@@ -1211,12 +1211,13 @@ test.describe('a song', () => {
     expect(jumps.map(({ beeps }) => beeps[0]?.[0])).toEqual([3, 6, 9])
   })
 
-  // from an index that FFmpeg misreads, and without a time in any packet
-  for (const name of ['silence.mpc', 'silence.wav']) {
+  // from an index that FFmpeg misreads, without a time in any packet, and in AC-3 at a rate that no mp4 can name
+  for (const name of ['silence.mpc', 'silence.wav', 'silence.ac3']) {
     test(`ends at its time after a jump (${name})`, async ({ page }) => {
       await open(page)
       for (const target of [undefined, 5.5]) {
-        const { audio } = await page.evaluate(([name, target]) => window.harness.timeline(name, { video: 'none', target, reads: 100 }), [name, target])
+        const { audio } = await page.evaluate(([name, target]) =>
+          window.harness.timeline(name, { video: 'none', audioCodecs: ['aac', 'ac3'], target, reads: 100 }), [name, target])
         expect(audio.at(-1), `from ${target ?? 0} s`).toBeCloseTo(8, 0)
       }
     })

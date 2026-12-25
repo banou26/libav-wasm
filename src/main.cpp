@@ -598,6 +598,8 @@ public:
     const char* name = audio_passthrough_name(par->codec_id);
     // Opus in CAF comes without the header that mp4 needs
     if (par->codec_id == AV_CODEC_ID_OPUS && par->extradata_size < 19) return false;
+    // no mp4 can name the lower rates of AC-3, which old RealMedia films have
+    if (par->codec_id == AV_CODEC_ID_AC3 && par->sample_rate < 32000) return false;
     return name && browser_audio_codecs.count(name) > 0 && !chrome_refuses_aac_layout(par);
   }
 

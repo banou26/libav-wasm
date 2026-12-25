@@ -138,6 +138,15 @@ const silentSiren = (seconds) => {
   return Buffer.concat([waveHeader({ codec: 0x28e, rate: 16000, byteRate: 2000, block: 40, bits: 0, bytes }), Buffer.alloc(bytes)])
 }
 
+/** Silence in AC-3 at 12 kHz, which ffmpeg cannot write: one frame of 0.128 s again and again, a header and a block that stores no sound. */
+const silentAc3 = (seconds) => {
+  const frame = Buffer.alloc(128)
+  frame.write('0b77000000502f800b03df3e7cf9f3e20020', 'hex')
+  // its checksum
+  frame.write('d716', 126, 'hex')
+  return Buffer.concat(Array(Math.ceil(seconds / 0.128)).fill(frame))
+}
+
 /**
  * The same song in Shorten, which ffmpeg cannot write: blocks of 256 samples, each silent or stored as it is. Nothing in it says how long it is,
  * or when a block is played.
@@ -1167,6 +1176,12 @@ export const FIXTURES = [
     why: 'packets without a time, which only the place of a jump can give them',
     seconds: 8,
     bytes: silentSiren,
+  },
+  {
+    name: 'silence.ac3',
+    why: 'one of the lower rates of AC-3, which old RealMedia films have and no mp4 can name',
+    seconds: 8,
+    bytes: silentAc3,
   },
   {
     name: 'silence.mpc',
