@@ -244,9 +244,9 @@ For C++ autocompletion, clone into the repo root:
 - audio codec reference: https://cconcolato.github.io/media-mime-support/#audio_codecs
 - `getIndexes()` on the remuxer, re-running the same keyframe walk `init` does, so the index can grow
   as `read()` demuxes. `indexes` is the container's declared index rather than a scan, so a file with
-  no Cues comes back with about two entries and no way to tell that apart from a short file. Measured
+  no Cues comes back with its first keyframe alone and no way to tell that apart from a film that has only one. Measured
   on three 38MB matroska files differing only in Cues placement: at the front, 20 entries; at the end,
-  the same 20 at the cost of one read at the tail; with no Cues at all, 2. The C++ already has the
+  the same 20 at the cost of one read at the tail; with no Cues at all, 1. The C++ already has the
   walk in `init` and `initThumbnail`, so the plumbing is small. **Not planned**, on two findings since:
   `seek()` calls `destroy_input()`, so every accumulated entry is discarded on each seek and rebuilt
   from Cues alone; and `Index.index` is the loop counter over the full AVIndexEntry array rather than a
