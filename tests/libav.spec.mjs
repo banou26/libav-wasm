@@ -357,6 +357,19 @@ test.describe('remuxing', () => {
     }
   })
 
+  test('a jump in H.264 begins at a keyframe that only the film calls one', async ({ page }) => {
+    await open(page)
+    const name = 'h264-opengop-unmarked.mkv'
+    const { videoFragments: [[first]] } = await page.evaluate((name) => window.harness.timeline(name, { target: 7, reads: 0 }), name)
+    expect(first).toBeCloseTo(6)
+    const { mse } = await page.evaluate((name) => window.harness.openGopSeek(name, { target: 6.5 }), name)
+    expect(mse.error).toBeUndefined()
+    const { pictures } = await page.evaluate((name) => window.harness.follow(name, { seek: 7, from: 7000, first: true }), name)
+    expect(pictures[0].ptsMs).toBe(7000)
+    const { shots } = await page.evaluate((name) => window.harness.thumbnails(name, [7]), name)
+    expect(secondFromRed(shots[0].r)).toBe(6)
+  })
+
   test('supportedAudioCodecs and makeRemuxer probe ManagedMediaSource when MediaSource is absent', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(async () => {

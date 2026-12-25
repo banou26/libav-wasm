@@ -1,0 +1,46 @@
+A decoder can begin at any keyframe of H.264 that is an IDR picture. Before another one there is a message (a recovery point), which
+some encoders leave out. FFmpeg's parser then says that the film is wrong to call the picture a keyframe, so a jump went back to the
+one before, or to the start of the film where all of them are like that. Browsers and FFmpeg's decoder do not begin there without the
+message either. So the word of the film counts, and the message is put in front. That of a damaged keyframe counts as well, but not that of
+a packet which holds only headers or messages. Where the parser finds no picture, the size tells the two apart. Still the case in FFmpeg 9.1.
+
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -1146,6 +1146,23 @@ static void compute_pkt_fields(AVFormatContext *s, AVStream *st,
+         pkt->flags |= AV_PKT_FLAG_KEY;
+ }
+ 
++/** Puts the message that a decoder can begin here in front of a picture. */
++static int add_recovery_point(AVPacket *pkt, const AVCodecParameters *par)
++{
++    static const uint8_t message[] = { 6, 6, 1, 0xC4, 0x80 };
++    const int avcc = par->extradata_size > 4 && par->extradata[0] == 1;
++    const int head = avcc ? (par->extradata[4] & 3) + 1 : 4;
++    const int size = pkt->size;
++    int ret = av_grow_packet(pkt, head + sizeof(message));
++    if (ret < 0)
++        return ret;
++    memmove(pkt->data + head + sizeof(message), pkt->data, size);
++    memset(pkt->data, 0, head - 1);
++    pkt->data[head - 1] = avcc ? sizeof(message) : 1;
++    memcpy(pkt->data + head, message, sizeof(message));
++    return 0;
++}
++
+ /**
+  * Parse a packet, add all split parts to parse_queue.
+  *
+@@ -1246,6 +1263,13 @@ static int parse_packet(AVFormatContext *s, AVPacket *pkt,
+         if (sti->parser->key_frame == -1 && sti->parser->pict_type ==AV_PICTURE_TYPE_NONE && (pkt->flags&AV_PKT_FLAG_KEY))
+             out_pkt->flags |= AV_PKT_FLAG_KEY;
+ 
++        if (sti->parser->key_frame == 0 && sti->parser->pict_type == AV_PICTURE_TYPE_I && pkt->flags & AV_PKT_FLAG_KEY
++            && (sti->parser->picture_structure || out_pkt->size > 100)) {
++            out_pkt->flags |= AV_PKT_FLAG_KEY;
++            if (st->codecpar->codec_id == AV_CODEC_ID_H264 && (ret = add_recovery_point(out_pkt, st->codecpar)) < 0)
++                goto fail;
++        }
++
+         compute_pkt_fields(s, st, sti->parser, out_pkt, next_dts, next_pts);
+ 
+         ret = avpriv_packet_list_put(&si->parse_queue,

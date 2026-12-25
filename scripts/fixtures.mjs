@@ -676,6 +676,17 @@ export const FIXTURES = [
     ],
   },
   {
+    name: 'h264-opengop-unmarked.mkv',
+    why: 'the same without the message that a decoder can begin at such a keyframe, so only the container calls it one',
+    seconds: 10,
+    inputs: inputs(`${WIDTH}x${HEIGHT}`, 24),
+    args: [
+      '-vf', colourByTime, '-c:v', 'libx264', '-preset', 'fast', '-pix_fmt', 'yuv420p',
+      '-x264-params', 'open-gop=1:keyint=48:min-keyint=48:scenecut=0:bframes=3:b-adapt=0:ref=3', '-bsf:v', 'filter_units=remove_types=6',
+      '-c:a', 'aac',
+    ],
+  },
+  {
     name: 'recording.mkv',
     why: 'begins anywhere, here with such a keyframe, so the pictures behind it lie before 0',
     seconds: 7,
