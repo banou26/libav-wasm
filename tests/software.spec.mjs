@@ -729,13 +729,21 @@ test('the sound of a film of RealPlayer keeps to its pictures, also after a jump
   }
 })
 
-// a Flash film whose sound starts before its picture, and raw streams, which have no times. One names no frame rate, and gets 25
-for (const [name, count, every] of [['flash.flv', 60, 100], ['raw.264', 30, 100], ['raw.hevc', 30, 40]]) {
-  test(`a film that refuses a jump to its start plays from its first picture, and does so again (${name})`, async ({ page }) => {
-    const runs = await page.evaluate(name => Promise.all([{}, { seek: 0 }].map(async options =>
+test('a film that refuses a jump to its start plays from its first picture, and does so again', async ({ page }) => {
+  // a Flash film whose sound starts before its picture
+  const runs = await page.evaluate(() => Promise.all([{}, { seek: 0 }].map(async options =>
+    (await window.harness.follow('flash.flv', options)).pictures.map(({ ptsMs }) => ptsMs))))
+  const times = Array.from({ length: 60 }, (_, i) => i * 100)
+  expect(runs).toEqual([times, times])
+})
+
+// one names no frame rate, which makes it 25, and its first picture comes with the third, since it has B-frames
+for (const [name, first, every] of [['raw.264', 0, 100], ['raw.hevc', 80, 40]]) {
+  test(`a raw film plays at its pace and jumps, though it has no times (${name})`, async ({ page }) => {
+    const runs = await page.evaluate(name => Promise.all([{}, { seek: 0 }, { seek: 1 }].map(async options =>
       (await window.harness.follow(name, options)).pictures.map(({ ptsMs }) => ptsMs))), name)
-    const times = Array.from({ length: count }, (_, i) => i * every)
-    expect(runs).toEqual([times, times])
+    const times = Array.from({ length: 30 }, (_, i) => first + i * every)
+    expect(runs).toEqual([times, times, times.filter(time => time >= 1000)])
   })
 }
 
