@@ -109,6 +109,8 @@ const { frames, generation } = await session.readVideo({ maxFrames: 3, untilMs: 
 const afterSeek = await session.seek(90) // seconds in both modes
 ```
 
+- `init()` rejects with `No decodable video track: ` and FFmpeg's name of the format when the module has no decoder
+  for the picture, and without a name when there is no picture.
 - With no audio, init data is empty and `readVideo()` can drive the whole file. Use `read()`
   for subtitle events even on silent files. Its `pts` and `duration` remain in seconds.
 - Each reader can advance the same input. A reader queues compressed packets for the other

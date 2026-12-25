@@ -739,6 +739,11 @@ for (const [name, count, every] of [['flash.flv', 60, 100], ['raw.264', 30, 100]
   })
 }
 
+test('a film whose picture no decoder here knows names its format', async ({ page }) => {
+  const message = await page.evaluate(() => window.harness.follow('animation.mov', {}).then(() => 'no error at all', String))
+  expect(message).toContain('No decodable video track: qtrle')
+})
+
 test('a film begins with its first picture, also after a jump and where others are stored before their time', async ({ page }) => {
   const first = await page.evaluate(() => Promise.all(['hevc-aac.ts', 'clock-again.ts', 'from-zero.ts'].flatMap(name => [undefined, 0].map(async seek =>
     (await window.harness.follow(name, { seek, first: true })).pictures[0].ptsMs))))

@@ -649,6 +649,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none:no-vui-timing-info=1', '-crf', '28', '-pix_fmt', 'yuv420p'],
   },
   {
+    name: 'animation.mov',
+    why: 'the module has no decoder for its picture, and names it',
+    seconds: 1,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'qtrle', '-c:a', 'aac'],
+  },
+  {
     name: 'far-keyframes.m2ts',
     why: 'a long recording names no place of a keyframe, and here one lies up to 2.5 MB before the place of a jump',
     seconds: 60,

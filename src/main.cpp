@@ -1433,13 +1433,13 @@ public:
       if (in_codecpar->codec_type != AVMEDIA_TYPE_VIDEO) continue;
       if (filled >= 0 && i != filled) continue;
       if (in_stream->disposition & AV_DISPOSITION_ATTACHED_PIC) continue;
+      if (fallback < 0) fallback = i;
       if (software) {
         if (!avcodec_find_decoder(in_codecpar->codec_id)) continue;
         video_stream_index = i;
         video_mime_type = parse_video_mime_type(in_stream);
         break;
       }
-      if (fallback < 0) fallback = i;
 
       std::string mime = parse_video_mime_type(in_stream);
       if (mime.empty()) continue;
@@ -1690,8 +1690,9 @@ public:
     }
 
     if (software) {
-      if (video_stream_index < 0 || !open_video_decoder())
-        throw runtime_error("No decodable video track");
+      if (video_stream_index < 0) throw runtime_error("No decodable video track");
+      if (!open_video_decoder())
+        throw runtime_error("No decodable video track: " + string(avcodec_get_name(input_format_context->streams[video_stream_index]->codecpar->codec_id)));
       if (!video_frame && !(video_frame = av_frame_alloc())) throw bad_alloc();
     } else if (sound_alone) {
       if (audio_index < 0) throw runtime_error("No playable audio track");
