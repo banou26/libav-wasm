@@ -1002,6 +1002,15 @@ export const FIXTURES = [
     nameMissing: true,
   },
   {
+    name: 'film.ogm',
+    why: 'the old form of Ogg, for DivX and Xvid. It says of a picture when it is decoded, and not when it is shown',
+    seconds: 1,
+    inputs: ['-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=10'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'mpeg4', '-bf', '2', '-f', 'm4v'],
+    intoOgm: true,
+  },
+  {
     name: 'left-out.avi',
     why: 'a recorder was too slow for half a second of pictures before the keyframe at 1.9 s. An AVI has an empty packet for each',
     seconds: 6,
@@ -1464,6 +1473,41 @@ const spreadSound = async (path, seconds) => {
   await writeFile(path, Buffer.concat([...front, index, data.subarray(0, 18), ...all]))
 }
 
+/**
+ * MPEG-4 of 64x48 at 10 fps in an OGM, which ffmpeg cannot write. Five pictures share a page, which names the time of the last one, and
+ * every fourth lasts for two.
+ */
+const intoOgm = async (path) => {
+  const pages = []
+  const addPage = (time, packets) => {
+    const sizes = packets.flatMap(({ length }) => [...Array(Math.floor(length / 255)).fill(255), length % 255])
+    const page = Buffer.concat([Buffer.alloc(27), Buffer.from(sizes), ...packets])
+    page.write('OggS')
+    page[5] = pages.length ? 0 : 2
+    page[26] = sizes.length
+    page.writeUInt32LE(time, 6)
+    page.writeUInt32LE(pages.length, 18)
+    let checksum = 0
+    for (const byte of page) {
+      checksum ^= byte << 24
+      for (let bit = 0; bit < 8; bit++) checksum = checksum << 1 ^ (checksum < 0 ? 0x04c11db7 : 0)
+    }
+    page.writeInt32LE(checksum, 22)
+    pages.push(page)
+  }
+  const header = Buffer.alloc(53)
+  header.write('\x01video\0\0\0XVID')
+  for (const [value, at] of [[1_000_000, 17], [1, 25], [64, 45], [48, 49]]) header.writeUInt32LE(value, at)
+  addPage(0, [header])
+  // from the headers before a picture, if there are any, to its end
+  const packets = (await readFile(path, 'latin1')).match(/(\0\0\x01[^\xb6][^]*?)?\0\0\x01\xb6[^]*?(?=\0\0\x01|$)/g).map((picture, i) => {
+    const key = picture.charCodeAt(picture.indexOf('\x01\xb6') + 2) >> 6 ? 0 : 8
+    return Buffer.concat([Buffer.from(i % 4 === 3 ? [0x40 | key, 2] : [key]), Buffer.from(picture, 'latin1')])
+  })
+  for (let last = 4; last < packets.length; last += 5) addPage(last + Math.floor(last / 4), packets.slice(last - 4, last + 1))
+  await writeFile(path, Buffer.concat(pages))
+}
+
 /** An mp4 without the time that its edit list holds a track back by. */
 const startTogether = async (path) => {
   const file = await readFile(path)
@@ -1579,6 +1623,7 @@ const build = async (fixture) => {
   if (fixture.startTogether) await startTogether(target)
   if (fixture.damaged) await damageFragment(target, fixture.damaged)
   if (fixture.nameMissing) await nameMissing(target)
+  if (fixture.intoOgm) await intoOgm(target)
   if (fixture.prepend) await writeFile(target, Buffer.concat([Buffer.from(fixture.prepend), await readFile(target)]))
   await writeFile(stampPath, hash)
   return { ...fixture, path: target, cached: false }

@@ -1,0 +1,19 @@
+An OGM names the time at which a picture is decoded, and in each page only that of the last one, with how long each lasts. FFmpeg
+took it for the time at which the picture is shown as well, and guessed the others. So in a film with B-frames, which are stored
+after the picture that follows them, every third or fourth picture went back in time. Now each packet has the time at which it is
+decoded and no other, as in an AVI. Still the case in FFmpeg 9.1.
+
+--- a/libavformat/oggdec.c
++++ b/libavformat/oggdec.c
+@@ -845,6 +845,11 @@
+ 
+     // pflags might not be set until after this
+     pts = ogg_calc_pts(s, idx, &dts);
++    if (os->codec == &ff_ogm_video_codec) {
++        pts = AV_NOPTS_VALUE;
++        if (dts != AV_NOPTS_VALUE)
++            os->lastdts = dts + FFMAX(os->pduration, 1);
++    }
+     ogg_validate_keyframe(s, idx, pstart, psize);
+ 
+     if (os->keyframe_seek && !(os->pflags & AV_PKT_FLAG_KEY))

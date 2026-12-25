@@ -711,6 +711,11 @@ test('a film that was trimmed without encoding begins where it was cut', async (
   expect(trimmed[0].ptsMs).toBeLessThan(50)
 })
 
+test('the pictures of an OGM that stores B-frames come in order, each when the next one is decoded', async ({ page }) => {
+  const { pictures } = await page.evaluate(() => window.harness.follow('film.ogm', {}))
+  expect(pictures.map(({ ptsMs }) => ptsMs)).toEqual([100, 200, 300, 500, 600, 700, 800, 1000, 1100, 1200])
+})
+
 test('the last picture comes even when the sound goes on after it, also after a seek there', async ({ page }) => {
   const [end, sought, paused, plain] = await page.evaluate(() => Promise.all([
     { from: 60000 }, { from: 60000, seek: 19.99 }, { from: -1e9, seek: 19.99 }, { seek: 19.99 },
