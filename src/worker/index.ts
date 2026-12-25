@@ -588,6 +588,9 @@ const resolvers = {
       if (colorSpace && convertsColors(colorSpace)) tagged = colorSpace
       else toSdr = mapper
       if (!hasWebCodecs || (mapper && !codec.startsWith('av01'))) return
+      // The header of H.264 and HEVC in a transport stream begins with zeros. It is no description, though WebKit 26.5 takes it for one.
+      // Without any, Chromium 159 refuses the keyframes of open groups, and never answers for those that are stored in two halves
+      if (new Uint8Array(description)[0] === 0) return
       // a small film without colour tags has to look like its mp4, which says BT.601. Chromium 151 goes by it, Firefox and Safari do not
       const matrix = toSdr ? 'bt709' : info.colorMatrix === 'unknown' && info.width < 1280 && info.height <= 576 ? 'smpte170m' : undefined
       const swConfig: VideoDecoderConfig = {

@@ -623,8 +623,10 @@ test.describe('containers', () => {
 
   test('a preview in a transport stream shows the last keyframe at or before its time', async ({ page }) => {
     await open(page)
-    const { shots } = await page.evaluate(() => window.harness.thumbnails('h264-aac.ts', [5.9, 10, 17.5]))
-    expect(shots.map(({ r }) => secondFromRed(r))).toEqual([4, 10, 16])
+    for (const workerUrl of [undefined, '/webkit-worker.js']) {
+      const { shots } = await page.evaluate((url) => window.harness.thumbnails('h264-aac.ts', [5.9, 10, 17.5], { workerUrl: url }), workerUrl)
+      expect(shots.map(({ r }) => secondFromRed(r))).toEqual([4, 10, 16])
+    }
   })
 
   // a file the muxer refuses is exactly when a thumbnail matters most, and the thumbnail path shares none
