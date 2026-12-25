@@ -925,6 +925,28 @@ export const FIXTURES = [
     spreadSound: true,
   },
   {
+    name: 'recording.mp4',
+    why: 'a recording in fragments of a second with no list of them, and with enough noise around its middle to be larger than what is read of its end',
+    seconds: 24,
+    inputs: inputs('192x144'),
+    maps: ['-map', '[v]', '-map', '1:a'],
+    args: [
+      '-filter_complex', `[0:v]split[a][b];[a]noise=alls=60:allf=t[c];[b]crop=64:64,${colourByTime}[d];[c][d]overlay=64:40[v]`,
+      '-g', '10', '-sc_threshold', '0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-bf', '2', '-b_strategy', '0', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-movflags', 'delay_moov+default_base_moof+frag_keyframe',
+    ],
+  },
+  ...[
+    ['recording-early.mp4', 'whose pictures can be shown before they are decoded', '+frag_keyframe+negative_cts_offsets'],
+  ].map(([name, why, flags, ...more]) => ({
+    name,
+    why: `the same with the sound first, ${why}`,
+    seconds: 24,
+    inputs: ['-i', join(FIXTURE_DIR, 'recording.mp4')],
+    maps: ['-map', '0:a', '-map', '0:v'],
+    args: ['-c', 'copy', '-movflags', `delay_moov+default_base_moof${flags}`, ...more],
+  })),
+  {
     name: 'left-out.avi',
     why: 'a recorder was too slow for half a second of pictures before the keyframe at 1.9 s. An AVI has an empty packet for each',
     seconds: 6,

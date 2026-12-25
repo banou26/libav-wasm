@@ -1,0 +1,61 @@
+In a fragment of an MP4 a picture can be shown before it is decoded: ffmpeg writes that with cmaf or negative_cts_offsets, and
+so do Apple's recorders. FFmpeg showed all pictures later then, by the longest time a picture is needed before it
+is shown, 80 ms at 25 a second, and left the sound where it was. Now they are decoded that much earlier.
+
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -5632,7 +5632,7 @@
+     unsigned entries, first_sample_flags = frag->flags;
+     int flags, distance, i;
+     int64_t prev_dts = AV_NOPTS_VALUE;
+-    int next_frag_index = -1, index_entry_pos;
++    int next_frag_index = -1, index_entry_pos, shift;
+     size_t requested_size;
+     size_t old_ctts_allocated_size;
+     AVIndexEntry *new_entries;
+@@ -5658,6 +5658,7 @@
+     sc = st->priv_data;
+     if (sc->pseudo_stream_id+1 != frag->stsd_id && sc->pseudo_stream_id != -1)
+         return 0;
++    shift = sc->dts_shift;
+ 
+     // Find the next frag_index index that has a valid index_entry for
+     // the current track_id.
+@@ -5734,6 +5735,8 @@
+         av_log(c->fc, AV_LOG_DEBUG, "found track end time %"PRId64
+                 ", using it for dts\n", dts);
+     }
++    if (pts == AV_NOPTS_VALUE)
++        dts -= shift;
+     offset   = frag->base_data_offset + data_offset;
+     distance = 0;
+     av_log(c->fc, AV_LOG_TRACE, "first sample flags 0x%x\n", first_sample_flags);
+@@ -5872,7 +5875,7 @@
+         }
+     }
+     if (frag_stream_info)
+-        frag_stream_info->next_trun_dts = dts + sc->time_offset;
++        frag_stream_info->next_trun_dts = dts + shift + sc->time_offset;
+     if (i < entries) {
+         // EOF found before reading all entries.  Fix the hole this would
+         // leave in index_entries and ctts_data
+@@ -5912,6 +5915,10 @@
+     fix_frag_index_entries(&c->frag_index, next_frag_index,
+                            frag->track_id, entries);
+ 
++    /* pictures come when the file says, and are decoded as much earlier as one of them needs */
++    for (i = 0; sc->dts_shift > shift && i < sti->nb_index_entries; i++)
++        sti->index_entries[i].timestamp -= sc->dts_shift - shift;
++
+     if (pb->eof_reached) {
+         av_log(c->fc, AV_LOG_WARNING, "reached eof, corrupted TRUN atom\n");
+         return AVERROR_EOF;
+@@ -5919,7 +5926,7 @@
+ 
+     frag->implicit_offset = offset;
+ 
+-    sc->track_end = dts + sc->time_offset;
++    sc->track_end = dts + shift + sc->time_offset;
+     if (st->duration < sc->track_end)
+         st->duration = sc->track_end;
+ 

@@ -772,11 +772,13 @@ test.describe('the timeline', () => {
     { name: 'h264-aac.ts', why: 'whose clock starts at 600 s' },
     // the browser's answer does not matter here, and passing ac3 through is the one path that holds the moov back
     { name: 'h264-ac3.mkv', why: 'with ac3 passed through', audioCodecs: ['aac', 'ac3'] },
+    // FFmpeg shows the pictures of such a film too late, so the times are those of the film it was made from
+    { name: 'recording-early.mp4', why: 'whose pictures can be shown before they are decoded', madeFrom: 'recording.mp4' },
   ]
-  for (const { name, why, reorders, audioCodecs } of CASES) {
+  for (const { name, why, reorders, audioCodecs, madeFrom = name } of CASES) {
     test(`a file ${why} is written at its own times, at load and after a seek`, async ({ page }) => {
       await open(page)
-      const source = await sourcePackets(name)
+      const source = await sourcePackets(madeFrom)
       const reordered = source.video.some(({ time }, i) => i > 0 && time < source.video[i - 1].time)
       if (reorders) expect(reordered, 'the fixture has no B-frames').toBe(true)
       for (const target of [undefined, 12]) {
