@@ -1548,6 +1548,9 @@ public:
 
   std::string parse_video_mime_type(AVStream* in_stream) {
     AVCodecParameters* in_codecpar = in_stream->codecpar;
+    // an AVI or OGM says only when a picture is decoded, and a browser would show it then, which with B-frames is another order
+    const string_view format = input_format_context->iformat->name;
+    if (in_codecpar->video_delay && (format == "avi" || format == "ogg")) return "";
     switch (in_codecpar->codec_id) {
       case AV_CODEC_ID_H264: return parse_h264_mime_type(in_codecpar);
       case AV_CODEC_ID_HEVC: return parse_h265_mime_type(in_codecpar);

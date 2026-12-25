@@ -473,6 +473,13 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'h264-bframes.avi',
+    why: 'an AVI says when a picture is decoded, and not when it is shown, which is another order here',
+    seconds: 1,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
     name: 'h264-nellymoser.flv',
     why: 'its sound decoder is only in ffmpeg-inputs.flags, so a build that loses that list plays it silent',
     seconds: 10,

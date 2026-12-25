@@ -613,13 +613,14 @@ test.describe('containers', () => {
 
   // theora has no mp4 mapping and no browser decodes it, so this one cannot be made to play. What it must
   // not do is take the module down, or hand back a pointer where a reason belongs.
-  test('a video codec that cannot reach a browser says so', { tag: '@both' }, async ({ page }) => {
-    await open(page)
-    const message = await page.evaluate(() =>
-      window.harness.remux('theora-vorbis.ogv').then(() => 'no error at all', (error) => String(error))
-    )
-    expect(message).toContain('No playable video track')
-  })
+  for (const name of ['theora-vorbis.ogv', 'h264-bframes.avi']) {
+    test(`a video codec that cannot reach a browser says so (${name})`, { tag: '@both' }, async ({ page }) => {
+      await open(page)
+      const message = await page.evaluate((name) =>
+        window.harness.remux(name).then(() => 'no error at all', (error) => String(error)), name)
+      expect(message).toContain('No playable video track')
+    })
+  }
 
   test('a preview in a transport stream shows the last keyframe at or before its time', async ({ page }) => {
     await open(page)
