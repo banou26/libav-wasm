@@ -303,6 +303,7 @@ export type Remuxer = {
       }
     }
     chapters: Chapter[]
+    /** The keyframes that the file itself lists. None for a recording (.ts, .m2ts, .mpg). */
     indexes: Index[]
     videoExtradata: ArrayBuffer
     hasAudio: boolean

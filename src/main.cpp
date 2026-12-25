@@ -1533,9 +1533,13 @@ public:
     return av_opt_get_int(input_format_context, "nb_fragments", AV_OPT_SEARCH_CHILDREN, &count) >= 0 && count > 0;
   }
 
-  /** Without the ones that a trimmed film hides, and in fragments up to the first gap: a picture 10 s behind the one before it has others in between. */
+  /**
+   * Without the ones that a trimmed film hides, and in fragments up to the first gap: a picture 10 s behind the one before it has others in between.
+   * None of a recording: there FFmpeg lists each picture it has read, at the start and the end, and calls all of them keyframes.
+   */
   std::vector<Index> list_keyframes(AVStream* stream) {
     std::vector<Index> keyframes;
+    if (is_recording()) return keyframes;
     const int64_t delay = index_delay(stream);
     const int64_t gap = in_fragments() ? av_rescale_q(10, { 1, 1 }, stream->time_base) : INT64_MAX;
     for (int i = 0; i < avformat_index_get_entries_count(stream); i++) {

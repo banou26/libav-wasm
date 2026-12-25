@@ -173,6 +173,10 @@ and `readLines(from, to)`. Use it rather than a remuxer: `readKeyframe` seeks ba
 output muxer cannot follow, and a thumbnailer has no muxer to damage. The PNG is upright and in the shape the film
 is shown in, as large as fits 355 by 200 pixels.
 
+`readKeyframe(t)` finds the keyframe at or before any time. `indexes` of `init()` names the ones that the file itself
+lists, which is none for a recording (`.ts`, `.m2ts`, `.mpg`), so ask for the times you want there. The list of an mp4
+in fragments or of a Matroska without cues can end long before the film does.
+
 `seek()` goes to a keyframe, so a subtitle line that began before it and is still on there is not among the lines
 that follow. `readLines(from, to)` of a thumbnailer reads those that began in the seconds before.
 

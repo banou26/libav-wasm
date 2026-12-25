@@ -673,6 +673,14 @@ test.describe('containers', () => {
     for (const [i, { r }] of shots.entries()) expect(Math.abs(secondFromRed(r) - i), `at ${i} s`).toBeLessThan(2)
   })
 
+  // FFmpeg calls each picture of a program stream a keyframe that it has read to open it, in the first seconds and the last ones
+  test('a recording lists no keyframes', async ({ page }) => {
+    await open(page)
+    const counts = await page.evaluate(() => Promise.all(['h264-aac.ts', 'far-keyframes.m2ts', 'hevc.mpg', 'mpeg2.mpg'].map(async (name) =>
+      (await window.harness.indexes(name)).count)))
+    expect(counts).toEqual([0, 0, 0, 0])
+  })
+
   test('a preview of a recording has both halves of its keyframe, which are packets of their own', async ({ page }) => {
     await open(page)
     const { shots } = await page.evaluate(() => window.harness.thumbnails('h264-fields.ts', [1, 3]))
