@@ -661,6 +661,12 @@ test.describe('containers', () => {
     }
   })
 
+  test('the browser is told the size of the film whose previews it decodes', async ({ page }) => {
+    await open(page)
+    const { shots } = await page.evaluate(() => window.harness.thumbnails('h264-aac.mkv', [8, 20], { workerUrl: '/webkit-worker.js' }))
+    expect(shots.map(({ error, r }) => error ?? secondFromRed(r))).toEqual([8, 20])
+  })
+
   test('a jump in a long recording reads its way back to the keyframe once, and little else', async ({ page }) => {
     await open(page)
     // with the reads of the player, and in small ones, of which the way back takes 23
