@@ -27,11 +27,11 @@ const elementsOf = (bytes: Uint8Array) => {
   return elements
 }
 
-/** The files of a Matroska film that is `length` bytes long and has them at `pos`, but for its covers. None where `pos` is below 0. */
+/** The files of a Matroska film that is `length` bytes long and has them at `pos`, but for its covers. None where `pos` is outside of it. */
 export const attachmentsAt = async (
   read: (offset: number, size: number) => Promise<{ resolved: Uint8Array, rejected: boolean }>, pos: number, length: number, bufferSize: number,
 ): Promise<Attachment[]> => {
-  if (pos < 0) return []
+  if (pos < 0 || pos >= length) return []
   const bytesAt = async (offset: number, size: number) => {
     const bytes = new Uint8Array(size)
     for (let at = 0; at < size;) {

@@ -548,6 +548,7 @@ for (const [name, sizes, visits] of [['many-fonts.mkv', Array(40).fill(100_000),
 
 for (const [what, name, options] of [
   ['whose attachments are cut off', 'attached-later.mkv', { cut: 1_000 }],
+  ['that ends before the place it names for its attachments', 'attached-later.mkv', { cut: 301_000 }],
   ['that names a wrong place for its attachments', 'attached-later.mkv', { moved: true }],
   ['with a cover and nothing else', 'attached-cover.mkv', {}],
 ]) {
