@@ -1,0 +1,50 @@
+FFmpeg reads the attachments of a Matroska film while it opens it. They usually stand in front of the first picture, and the
+fonts of a film with drawn subtitles can be 40 MB, which is 8 s on a line of 5 MB a second, for each time it is opened. They stay
+where they are now, and `attachments_pos` in the metadata of the file says where, for src/attachments.ts to read.
+
+--- a/libavformat/matroskadec.c
++++ b/libavformat/matroskadec.c
+@@ -1263,7 +1263,20 @@
+ 
+     return elem;
+ }
++
++/* Notes where the attachments are, which can be many MB of fonts in front of the first picture, for the caller to
++ * read them. */
++static void matroska_leave_attachments(MatroskaDemuxContext *matroska, int64_t pos)
++{
++    MatroskaLevel1Element *elem = matroska_find_level1_elem(matroska, MATROSKA_ID_ATTACHMENTS, pos);
+ 
++    if (elem) {
++        elem->pos    = pos;
++        elem->parsed = 1;
++    }
++    av_dict_set_int(&matroska->ctx->metadata, "attachments_pos", pos, 0);
++}
++
+ static int ebml_parse(MatroskaDemuxContext *matroska,
+                       EbmlSyntax *syntax, void *data)
+ {
+@@ -1476,7 +1489,11 @@
+         }
+ 
+         if (!data && length != EBML_UNKNOWN_LENGTH)
++            goto skip;
++        if (id == MATROSKA_ID_ATTACHMENTS && length != EBML_UNKNOWN_LENGTH) {
++            matroska_leave_attachments(matroska, pos);
+             goto skip;
++        }
+     }
+ 
+     switch (syntax->type) {
+@@ -1998,6 +2015,10 @@
+         // defer cues parsing until we actually need cue data.
+         if (id == MATROSKA_ID_CUES)
+             continue;
++        if (id == MATROSKA_ID_ATTACHMENTS) {
++            matroska_leave_attachments(matroska, pos);
++            continue;
++        }
+ 
+         if (matroska_parse_seekhead_entry(matroska, pos) < 0) {
+             // mark index as broken

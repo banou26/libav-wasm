@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { ATTACHMENT, FIXTURE_DIR, LARGE, localFixtures, secondFromRed } from '../scripts/fixtures.mjs'
+import { attachment, FIXTURE_DIR, LARGE, localFixtures, secondFromRed } from '../scripts/fixtures.mjs'
 import { expect, test } from './test.mjs'
 
 /** the `no-jspi` project runs the tests tagged `@both` a second time, against the Asyncify build; see the config */
@@ -523,11 +523,44 @@ test('a reader that answers more than it was asked for changes nothing', async (
   expect(overlong).toEqual(exact)
 })
 
-test('an attachment comes back byte for byte', async ({ page }) => {
+/** what comes back of a fixture's `attachments` */
+const fonts = (...sizes) => sizes.map((size, i) => (
+  { filename: `font${i}.ttf`, mimetype: 'font/ttf', sha256: createHash('sha256').update(attachment(size, i)).digest('hex') }
+))
+
+for (const [name, sizes] of [['h264-aac-font.mkv', [300_000]], ['many-fonts.mkv', Array(40).fill(100_000)], ['attached-later.mkv', [300_000]]]) {
+  test(`the attachments of ${name} come back byte for byte`, async ({ page }) => {
+    await open(page)
+    const { early, hasAttachments } = await page.evaluate((name) => window.harness.attachments(name), name)
+    expect({ early, hasAttachments }).toEqual({ early: fonts(...sizes), hasAttachments: true })
+  })
+}
+
+// the first of them is stepped over by a look at its last byte
+for (const [name, sizes, visits] of [['many-fonts.mkv', Array(40).fill(100_000), 1], ['attached-later.mkv', [300_000], 0]]) {
+  test(`${name} begins before its attachments are read, which come beside it`, async ({ page }) => {
+    await open(page)
+    expect(await page.evaluate(
+      (name) => window.harness.attachments(name, { lateAttachments: true, bufferSize: 65_536 }), name,
+    )).toEqual({ visits, twice: 0, hasAttachments: true, early: [], late: fonts(...sizes) })
+  })
+}
+
+for (const [what, name, options] of [
+  ['whose attachments are cut off', 'attached-later.mkv', { cut: 1_000 }],
+  ['that names a wrong place for its attachments', 'attached-later.mkv', { moved: true }],
+  ['with a cover and nothing else', 'attached-cover.mkv', {}],
+]) {
+  test(`a film ${what} opens without any`, async ({ page }) => {
+    await open(page)
+    const { early, late } = await page.evaluate(([name, options]) => window.harness.attachments(name, options), [name, options])
+    expect({ early, late }).toEqual({ early: [], late: [] })
+  })
+}
+
+test('only closing the film ends the reading of its attachments', async ({ page }) => {
   await open(page)
-  expect(await page.evaluate(() => window.harness.attachments('h264-aac-font.mkv'))).toEqual([
-    { filename: 'font.ttf', mimetype: 'font/ttf', sha256: createHash('sha256').update(ATTACHMENT).digest('hex') },
-  ])
+  expect(await page.evaluate(() => window.harness.attachmentsAtClose('h264-aac-font.mkv'))).toEqual(['Cancelled', 'Cancelled'])
 })
 
 /**

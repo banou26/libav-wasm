@@ -4,6 +4,7 @@ import { expose, transfer } from 'osra'
 import WASMModule from 'libav'
 // @ts-ignore
 import WASMModuleJSPI from 'libav-jspi'
+import { attachmentsAt } from '../attachments'
 import { convertsColors, pictureColors, sdrMapper } from '../sdr'
 
 /** FFmpeg colour names (including "unknown" for unspecified values) and visible pixel dimensions. */
@@ -168,14 +169,6 @@ export type Chapter = {
   title: string
 }
 
-export type RemuxerInstanceAttachment = {
-  filename: string
-  mimetype: string
-  data: Uint8Array
-  size: number
-  ptr: number
-}
-
 export type Attachment = {
   filename: string
   mimetype: string
@@ -230,7 +223,7 @@ export interface RemuxerInstance {
   new(options: RemuxerInstanceOptions): RemuxerInstance
   init: (read: WASMReadFunction) => Promise<{
     data: Uint8Array
-    attachments: WASMVector<RemuxerInstanceAttachment>
+    attachmentsPos: number
     subtitles: WASMVector<RemuxerInstanceSubtitleFragment>
     audioStreams: WASMVector<RemuxerInstanceAudioStream>
     audioStreamIndex: number
@@ -281,7 +274,9 @@ export type Remuxer = {
   readLines: (read: WASMReadFunction, from: number, to: number) => Promise<SubtitleFragment[]>
   init: (read: WASMReadFunction) => Promise<{
     data: ArrayBuffer
+    /** The files that a Matroska film carries, such as its fonts. None of them with `lateAttachments`, for `readAttachments` to read. */
     attachments: Attachment[]
+    hasAttachments: boolean
     subtitles: SubtitleFragment[]
     audioStreams: AudioStream[]
     /**
@@ -470,6 +465,7 @@ const resolvers = {
     // this module should not be destructured as the HEAPU8 variable changes if the heap needs to grow
     const module = await makeModule(publicPath)
     const _remuxer = withReadableErrors(module, new module.Remuxer({ video, resolvedPromise: Promise.resolve(), length, bufferSize, audioStreamIndex, audioCodecs }))
+    let attachmentsPos = -1
     const remuxer = {
       initThumbnail: (read) => _remuxer.initThumbnail(read).then((result: ThumbnailInitResult) => ({
         duration: result.duration,
@@ -480,16 +476,13 @@ const resolvers = {
       })),
       readLines: (read, from, to) => _remuxer.readLines(read, from, to).then((lines: WasmChunk) => copyChunk(lines).subtitles),
       init: (read) => _remuxer.init(read).then((
-        { data, videoExtradata, attachments, subtitles, audioStreams, indexes, chapters, ...result }
+        { data, videoExtradata, attachmentsPos: pos, subtitles, audioStreams, indexes, chapters, ...result }
       ) => ({
         ...result,
+        attachments: [],
+        hasAttachments: (attachmentsPos = pos) >= 0,
         data: transfer(new Uint8Array(data).buffer),
         videoExtradata: new Uint8Array(vectorToArray(videoExtradata)).buffer,
-        attachments: vectorToArray(attachments).map(({ filename, mimetype, ptr, size }) => ({
-          filename,
-          mimetype,
-          data: transfer(module.HEAPU8.slice(ptr, ptr + size).buffer),
-        })),
         subtitles: vectorToArray(subtitles).map(({ isHeader, data, disposition, ...subtitle }) => ({
           ...subtitle,
           type: isHeader ? 'header' : 'dialogue',
@@ -536,16 +529,17 @@ const resolvers = {
       setAudioStreamIndex: (index) => _remuxer.setAudioStreamIndex(index)
     } as Remuxer
 
-    // FFmpeg goes back to the start of the file once it has read an index at the end of it (Matroska, many mp4), so the
-    // first block is kept rather than fetched twice.
-    let start = new Uint8Array(0)
+    // FFmpeg goes back to the first pictures once it has read an index at the end of the file (Matroska, many mp4). They are in the
+    // first block, or in the next one when many fonts are in front of them, so both are kept rather than fetched twice.
+    const kept: { from: number, bytes: Uint8Array }[] = []
     const readToWasmRead = (read: ReadFunction) => async (offset: number, size: number) => {
-      if (offset < start.length) return { resolved: start.subarray(offset, offset + size), rejected: false }
+      const block = kept.find(({ from, bytes }) => from <= offset && offset < from + bytes.length)
+      if (block) return { resolved: block.bytes.subarray(offset - block.from, offset - block.from + size), rejected: false }
       try {
         const { resolved, rejected } = await read(offset, size)
         // never more than was asked for: FFmpeg's buffer holds no more
         const bytes = new Uint8Array(resolved).subarray(0, size)
-        if (offset === 0) start = bytes
+        if (!rejected && kept.length < 2) kept.push({ from: offset, bytes })
         return { resolved: bytes, rejected }
       } catch {
         return { resolved: new Uint8Array(0), rejected: true }
@@ -655,6 +649,9 @@ const resolvers = {
         if (video === 'passthrough' && videoInfo) await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata, videoInfo)
         return initResult
       },
+      // not a call into the module, so it runs beside those and a seek does not end it
+      readAttachments: async (read: ReadFunction) => (await attachmentsAt(readToWasmRead(read), attachmentsPos, length, bufferSize))
+        .map(({ data, ...attachment }) => ({ ...attachment, data: transfer(data) })),
       initThumbnail: async (read: ReadFunction) => {
         const initResult = await remuxer.initThumbnail(readToWasmRead(read))
         videoInfo = initResult.videoInfo

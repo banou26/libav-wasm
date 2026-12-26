@@ -1253,11 +1253,37 @@ export const FIXTURES = [
   },
   {
     name: 'h264-aac-font.mkv',
-    why: 'FFmpeg 7.1 has no name for font/ttf and reads on for that track, which a seek must not do again',
+    why: 'a small font is in the first block of a film, where nothing has to be read for it',
     seconds: 30,
     inputs: inputs(),
-    attachment: 'font/ttf',
+    attachments: [300_000],
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
+    name: 'many-fonts.mkv',
+    why: 'the fonts of a film stand in front of its first picture and can be many MB, and it should not wait for them',
+    seconds: 10,
+    inputs: inputs(),
+    attachments: Array(40).fill(100_000),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
+    name: 'attached-later.mkv',
+    why: 'mkvpropedit puts what a finished film gets behind its pictures, where only the list of its parts leads to',
+    seconds: 10,
+    inputs: inputs(),
+    attachments: [300_000],
+    attachedLater: true,
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
+    name: 'attached-cover.mkv',
+    why: 'the cover of a film is attached to it like a font',
+    seconds: 10,
+    inputs: inputs(),
+    attachments: [5_000],
+    attachedType: 'image/png',
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
     name: 'theora-vorbis.ogv',
@@ -1366,8 +1392,8 @@ second line
 third line
 `
 
-/** what an `attachment` fixture carries: no font, only bytes a test can compare */
-export const ATTACHMENT = Buffer.from(Uint8Array.from({ length: 300_000 }, (_, i) => i * 31 + (i >> 8)))
+/** what a fixture with `attachments` carries: no fonts, only bytes a test can compare */
+export const attachment = (size, index) => Buffer.from(Uint8Array.from({ length: size }, (_, i) => i * 31 + (i >> 8) + index))
 
 /** FFmpeg's matroska muxer writes one edition, so mkvmerge writes the chapters */
 const chaptersXml = (editions, defaultEdition) => `<?xml version="1.0" encoding="UTF-8"?>
@@ -1737,10 +1763,13 @@ const build = async (fixture) => {
     maps.push('-map', '2:v')
   }
 
-  if (fixture.attachment) {
-    const attachmentPath = `${target}.attachment`
-    await writeFile(attachmentPath, ATTACHMENT)
-    extra.push('-attach', attachmentPath, '-metadata:s:t', `mimetype=${fixture.attachment}`, '-metadata:s:t', 'filename=font.ttf')
+  const later = []
+  for (const [i, size] of (fixture.attachments ?? []).entries()) {
+    const fontPath = `${target}.font${i}`
+    await writeFile(fontPath, attachment(size, i))
+    const type = fixture.attachedType ?? 'font/ttf'
+    if (fixture.attachedLater) later.push('--attachment-name', `font${i}.ttf`, '--attachment-mime-type', type, '--add-attachment', fontPath)
+    else extra.push('-attach', fontPath, `-metadata:s:t:${i}`, `mimetype=${type}`, `-metadata:s:t:${i}`, `filename=font${i}.ttf`)
   }
 
   args.push(...fixture.args, ...extra, '-t', String(fixture.seconds), ...maps)
@@ -1759,6 +1788,7 @@ const build = async (fixture) => {
     await writeFile(chaptersPath, chaptersXml(fixture.chapters, fixture.defaultEdition))
     await run('mkvmerge', ['--quiet', '--output', target, '--chapters', chaptersPath, plainPath])
   }
+  if (later.length) await run('mkvpropedit', ['--quiet', target, ...later])
   if (fixture.renumberAac71) await renumberAac71(target)
   if (fixture.dropFrameRate) await dropFrameRate(target)
   if (fixture.dropOpusHeader) await dropOpusHeader(target)

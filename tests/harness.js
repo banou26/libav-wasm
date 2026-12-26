@@ -494,13 +494,50 @@ window.harness = {
     } finally { await remuxer.destroy() }
   },
 
-  async attachments(name) {
-    const { length, read } = await sourceFor(name)
-    const remuxer = await makeRemuxer(common(length, read))
+  /**
+   * The files a film carries: those `init` gives, and those `readAttachments` gives while the film is sought. Of the reads until the
+   * first piece was there `visits` counts those that began in these files, and `twice` the bytes that were read more than once. `cut` is
+   * how many bytes the film lacks at its end, and with `moved` the files are not where it says.
+   */
+  async attachments(name, { cut = 0, moved = false, ...options } = {}) {
+    const whole = await sourceFor(name)
+    const { length, read: readFilm } = await sourceFor(name, whole.length - cut)
+    const film = new Uint8Array(await readFilm(0, length))
+    // the list of the film's parts names them too, right behind the bytes 53 ab 84
+    const from = film.findIndex((_, at) => [0x19, 0x41, 0xa4, 0x69].every((byte, i) => film[at + i] === byte) && film[at - 3] !== 0x53)
+    const more = Math.clz32(film[from + 4]) - 24
+    const to = from + 5 + more + film.slice(from + 5, from + 5 + more).reduce((size, byte) => size * 256 + byte, film[from + 4] & (0x7f >> more))
+    if (moved) film[from] = 0x1a
+    const read = async (offset, size) => film.slice(offset, offset + size).buffer
+    const times = new Uint8Array(length)
+    let visits = 0
+    const watched = (offset, size) => {
+      if (offset >= from && offset < to) visits++
+      for (let at = offset; at < Math.min(offset + size, length); at++) times[at]++
+      return read(offset, size)
+    }
+    const summed = (attachments) =>
+      Promise.all(attachments.map(async ({ filename, mimetype, data }) => ({ filename, mimetype, sha256: await hexSha256(data) })))
+    const remuxer = await makeRemuxer({ ...common(length, watched), ...options })
     try {
-      const { attachments } = await remuxer.init()
-      return Promise.all(attachments.map(async ({ filename, mimetype, data }) => ({ filename, mimetype, sha256: await hexSha256(data) })))
+      const { attachments, hasAttachments } = await remuxer.init()
+      await remuxer.read()
+      const early = { visits, twice: times.filter((count) => count > 1).length, hasAttachments, early: await summed(attachments) }
+      const late = remuxer.readAttachments(read)
+      await remuxer.seek(5)
+      return { ...early, late: await summed(await late) }
     } finally { await remuxer.destroy() }
+  },
+
+  /** What a reading of the attachments that hangs ends with when the film is closed, and one that begins after that. */
+  async attachmentsAtClose(name) {
+    const { length, read } = await sourceFor(name)
+    const remuxer = await makeRemuxer({ ...common(length, read), lateAttachments: true, bufferSize: 65_536 })
+    await remuxer.init()
+    const late = remuxer.readAttachments(() => new Promise(() => {})).catch(({ message }) => message)
+    await remuxer.seek(5)
+    await remuxer.destroy()
+    return [await late, await remuxer.readAttachments().catch(({ message }) => message)]
   },
 
   /**

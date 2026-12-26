@@ -149,13 +149,6 @@ typedef struct IOInfo {
   MediaInfo output;
 } IOInfo;
 
-typedef struct Attachment {
-  std::string filename;
-  std::string mimetype;
-  size_t size;
-  size_t ptr;
-} Attachment;
-
 /** What the colours of a picture mean, each part of it known or not. */
 struct Colours {
   AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED;
@@ -218,7 +211,8 @@ typedef struct Chapter {
 
 typedef struct InitResult {
   emscripten::val data;
-  std::vector<Attachment> attachments;
+  // where the attachments of a Matroska file stand, -1 for none
+  double attachments_pos = -1;
   std::vector<SubtitleFragment> subtitles;
   std::vector<AudioStream> audio_streams;
   int audio_stream_index;
@@ -577,7 +571,6 @@ public:
   // whether av_write_trailer has already run against the CURRENT output context
   bool output_finalized = false;
   std::vector<uint8_t> write_vector;
-  std::vector<Attachment> attachments;
   std::vector<SubtitleFragment> subtitles;
   std::vector<AudioStream> audio_streams;
   int selected_audio_index = -1;
@@ -1631,7 +1624,7 @@ public:
    * Build the input-to-output stream map, and decide what each stream becomes.
    *
    * `skip` is the seek path, which rebuilds the muxer from scratch and so must produce the exact same map,
-   * but has no use for attachments, subtitles or chapters: those were handed over once at init and do not
+   * but has no use for subtitles or chapters: those were handed over once at init and do not
    * change. Neither do the streams, and probing them again reads the file at the old position, up to 5 MB of it
    * for as long as any track lacks a parameter, and in mpegts the end of the file too.
    */
@@ -1651,24 +1644,6 @@ public:
       AVStream* in_stream = input_format_context->streams[i];
       AVCodecParameters* in_codecpar = in_stream->codecpar;
       streams_list[i] = -1;
-
-      if (in_codecpar->codec_type == AVMEDIA_TYPE_ATTACHMENT) {
-        if (skip) continue;
-        Attachment attachment;
-
-        if (auto fn = av_dict_get(in_stream->metadata, "filename", NULL, 0)) {
-          attachment.filename = fn->value;
-        }
-        if (auto mt = av_dict_get(in_stream->metadata, "mimetype", NULL, 0)) {
-          attachment.mimetype = mt->value;
-        }
-
-        attachment.size = in_codecpar->extradata_size;
-        attachment.ptr = (size_t)in_codecpar->extradata;
-
-        attachments.push_back(attachment);
-        continue;
-      }
 
       if (in_codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
         if (skip) continue;
@@ -2919,7 +2894,6 @@ public:
     reset_fragment();
     cut_on_length_until = SEEK_FRAGMENT_WINDOW;
     write_vector.clear();
-    attachments.clear();
     subtitles.clear();
     video_mime_type.clear();
     audio_mime_type.clear();
@@ -2958,7 +2932,7 @@ public:
     );
 
     result.data = js_write_vector;
-    result.attachments = attachments;
+    if (auto pos = av_dict_get(input_format_context->metadata, "attachments_pos", NULL, 0)) result.attachments_pos = strtod(pos->value, NULL);
     result.subtitles = subtitles;
     result.audio_streams = audio_streams;
     result.audio_stream_index = audio_index;
@@ -3887,18 +3861,11 @@ private:
 };
 
 EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
-  emscripten::register_vector<Attachment>("VectorAttachment");
   emscripten::register_vector<SubtitleFragment>("VectorSubtitleFragment");
   emscripten::register_vector<AudioStream>("VectorAudioStream");
   emscripten::register_vector<Index>("VectorIndex");
   emscripten::register_vector<Chapter>("VectorChapter");
   emscripten::register_vector<uint8_t>("VectorUInt8");
-
-  emscripten::value_object<Attachment>("Attachment")
-    .field("filename", &Attachment::filename)
-    .field("mimetype", &Attachment::mimetype)
-    .field("ptr",      &Attachment::ptr)
-    .field("size",     &Attachment::size);
 
   emscripten::value_object<SubtitleFragment>("SubtitleFragment")
     .field("streamIndex", &SubtitleFragment::streamIndex)
@@ -3942,7 +3909,7 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     .field("videoInfo", &InitResult::video_info)
     .field("hasAudio", &InitResult::has_audio)
     .field("data",        &InitResult::data)
-    .field("attachments", &InitResult::attachments)
+    .field("attachmentsPos", &InitResult::attachments_pos)
     .field("subtitles",   &InitResult::subtitles)
     .field("audioStreams", &InitResult::audio_streams)
     .field("audioStreamIndex", &InitResult::audio_stream_index)

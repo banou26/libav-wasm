@@ -1,5 +1,5 @@
-import type { Resolvers, ReadVideoOptions, ReadVideoResult } from './worker'
-export type { DecodedVideoFrame, ReadVideoOptions, ReadVideoResult, VideoInfo } from './worker'
+import type { Attachment, Resolvers, ReadVideoOptions, ReadVideoResult } from './worker'
+export type { Attachment, DecodedVideoFrame, ReadVideoOptions, ReadVideoResult, VideoInfo } from './worker'
 
 import { MediaSource } from '@banou/ponyfill/media-source'
 import { expose, transfer } from 'osra'
@@ -75,6 +75,11 @@ export type MakeTransmuxerOptions = {
    * playback target can decode.
    */
   audioCodecs?: string[]
+  /**
+   * The files that a Matroska film carries, such as its fonts, can be many MB in front of its first picture, and `init` reads all of
+   * them before it answers. Set true to have it leave them to `readAttachments`.
+   */
+  lateAttachments?: boolean
 }
 
 const withAbort = async <T>(signal: AbortSignal, task: Promise<T>): Promise<T> => {
@@ -153,11 +158,11 @@ const makeSession = async ({
     )
   }
 
-  const wasmRead = ({ signal }: AbortController) => async (offset: number, size: number) => {
+  const wasmRead = ({ signal }: AbortController, source = read) => async (offset: number, size: number) => {
     const failed = { resolved: new ArrayBuffer(0), rejected: true }
     if (signal.aborted) return failed
     try {
-      const buffer = await withAbort(signal, read(offset, size))
+      const buffer = await withAbort(signal, source(offset, size))
       warnIfDetached(buffer, offset)
       const owned = new Uint8Array(buffer).buffer
       return { resolved: transferReads ? transfer(owned) : owned, rejected: false }
@@ -190,17 +195,20 @@ const makeSession = async ({
     return withAbort(controller.signal, task).finally(() => controllers.delete(controller))
   }
 
+  // for what is read beside the calls into the module
+  const ended = new AbortController()
   const destroy = () => destroying ??= (async () => {
+    ended.abort('Cancelled')
     cancel()
     await idle
     try { if (!failure.signal.aborted) await answer(remuxer.destroy()) } finally { worker.terminate(); connection.abort() }
   })()
 
-  return { worker, remuxer, wasmRead, answer, addTask, destroy }
+  return { worker, remuxer, wasmRead, answer, addTask, ended, destroy }
 }
 
 export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
-  const { worker, remuxer, wasmRead, answer, addTask, destroy } = await makeSession({
+  const { worker, remuxer, wasmRead, answer, addTask, ended, destroy } = await makeSession({
     ...options,
     bufferSize: options.bufferSize ?? 2_500_000
   })
@@ -208,7 +216,17 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
   const software = options.video === 'software'
   return {
     worker,
-    init: () => addTask((abortController) => remuxer.init(wasmRead(abortController))),
+    init: () => addTask(async (abortController) => {
+      const result = await remuxer.init(wasmRead(abortController))
+      if (options.lateAttachments || !result.hasAttachments) return result
+      return { ...result, attachments: await remuxer.readAttachments(wasmRead(abortController)) }
+    }),
+    /**
+     * The files that a Matroska film carries, after `init`. They are read beside the film, with `read` if that is given, and only `destroy`
+     * ends it.
+     */
+    readAttachments: (read = options.read): Promise<Attachment[]> =>
+      withAbort(ended.signal, answer(remuxer.readAttachments(wasmRead(ended, read)))),
     destroy,
     /** Content time in seconds in every mode. */
     seek: (timestamp: number) => addTask(controller => remuxer.seek(wasmRead(controller), timestamp)),

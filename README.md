@@ -78,6 +78,10 @@ const seeked = await remuxer.seek(90)
 await remuxer.destroy()
 ```
 
+`attachments` are the files that a Matroska film carries, such as the fonts of its subtitles, but for its covers. They usually stand in
+front of the first picture and can be 40 MB, and `init()` waits for them. With `lateAttachments: true` it leaves them out and says in
+`hasAttachments` whether there are any. `readAttachments()` then reads them beside the film. No seek ends that, only `destroy()` does.
+
 `makeRemuxer()` and `makeThumbnailer()` reject when their worker cannot be loaded or fails while it starts. When it
 fails later, the calls that wait for it reject, and so do all after them.
 
