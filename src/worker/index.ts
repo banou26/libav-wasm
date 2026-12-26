@@ -601,7 +601,7 @@ const resolvers = {
       const matrix = toSdr ? 'bt709' : info.colorMatrix === 'unknown' && info.width < 1280 && info.height <= 576 ? 'smpte170m' : undefined
       const swConfig: VideoDecoderConfig = {
         codec, description, hardwareAcceleration: 'prefer-software',
-        // Safari up to 26.0 fails at H.264 and HEVC films without them, a late 26.0 only at some
+        // Safari up to 26.0 fails at H.264 films without them, from 18.4 on only at some, such as 1920x1080
         codedWidth: info.width, codedHeight: info.height,
         // Firefox names its frames after this, and converts none. Safari 26 goes by the file, for `converted` to read.
         colorSpace: matrix && { primaries: 'bt709', transfer: 'bt709', matrix },
