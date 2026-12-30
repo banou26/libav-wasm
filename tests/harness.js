@@ -165,6 +165,7 @@ const readMp4 = (state, buffer, collect) => {
           const pts = (dts + composition) / track.timescale
           state.samples[track.kind].push(pts)
           if (track.kind === 'video') {
+            state.videoPackets?.push(bytes.subarray(data, data + size))
             state.videoDts?.push(dts)
             state.videoCompositions?.push(composition)
           }
@@ -240,6 +241,7 @@ window.harness = {
   },
 
   topBoxes,
+  readMp4,
   supportedAudioCodecs,
 
   /**

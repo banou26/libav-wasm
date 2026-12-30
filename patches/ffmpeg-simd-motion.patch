@@ -1,6 +1,6 @@
 With high bit depth each row of eight samples fits in a single Wasm vector. Put and
-average use the same unsigned rounding as FFmpeg's packed operations. For 10-bit
-chroma, compute the eight bilinear predictions together, reading a neighbouring
+average use the same unsigned rounding as FFmpeg's packed operations. For 8-bit and
+10-bit chroma, compute eight bilinear predictions together, reading a neighbouring
 row or column only when the corresponding weight is nonzero.
 
 --- a/libavcodec/pel_template.c
@@ -40,58 +40,79 @@ row or column only when the corresponding weight is nonzero.
 +#undef AVG_ROW_put
 --- a/libavcodec/h264chroma.c
 +++ b/libavcodec/h264chroma.c
-@@ -41,4 +41,45 @@
+@@ -41,4 +41,63 @@
      c->avg_h264_chroma_pixels_tab[2] = ff_avg_h264_chroma_mc2_ ## depth ## _c; \
 
 +#ifdef __wasm_simd128__
 +#include <wasm_simd128.h>
 +
++static av_always_inline v128_t chroma_row(const uint8_t *p, int bytes)
++{
++    return bytes == 1 ? wasm_u16x8_load8x8(p) : wasm_v128_load(p);
++}
++
 +/* The weights sum to 64, so the largest intermediate, including rounding,
 + * is 1023 * 64 + 32. Deeper video needs the 32-bit calculation. */
-+static av_always_inline void chroma10(uint8_t *dst, const uint8_t *src,
-+                                      ptrdiff_t stride, int h, int x, int y, int avg)
++static av_always_inline void chroma(uint8_t *dst, const uint8_t *src,
++                                    ptrdiff_t stride, int h, int x, int y, int avg, int bytes)
 +{
 +    const v128_t a = wasm_i16x8_splat((8 - x) * (8 - y));
 +    const v128_t b = wasm_i16x8_splat(x * (8 - y));
 +    const v128_t c = wasm_i16x8_splat((8 - x) * y);
 +    const v128_t d = wasm_i16x8_splat(x * y);
 +    for (int i = 0; i < h; i++) {
-+        v128_t sum = wasm_i16x8_mul(a, wasm_v128_load(src));
++        v128_t sum = wasm_i16x8_mul(a, chroma_row(src, bytes));
 +        if (x)
-+            sum = wasm_i16x8_add(sum, wasm_i16x8_mul(b, wasm_v128_load(src + 2)));
++            sum = wasm_i16x8_add(sum, wasm_i16x8_mul(b, chroma_row(src + bytes, bytes)));
 +        if (y) {
-+            sum = wasm_i16x8_add(sum, wasm_i16x8_mul(c, wasm_v128_load(src + stride)));
++            sum = wasm_i16x8_add(sum, wasm_i16x8_mul(c, chroma_row(src + stride, bytes)));
 +            if (x)
-+                sum = wasm_i16x8_add(sum, wasm_i16x8_mul(d, wasm_v128_load(src + stride + 2)));
++                sum = wasm_i16x8_add(sum, wasm_i16x8_mul(d, chroma_row(src + stride + bytes, bytes)));
 +        }
 +        sum = wasm_u16x8_shr(wasm_i16x8_add(sum, wasm_i16x8_splat(32)), 6);
 +        if (avg)
-+            sum = wasm_u16x8_avgr(sum, wasm_v128_load(dst));
-+        wasm_v128_store(dst, sum);
++            sum = wasm_u16x8_avgr(sum, chroma_row(dst, bytes));
++        if (bytes == 1)
++            wasm_v128_store64_lane(dst, wasm_u8x16_narrow_i16x8(sum, sum), 0);
++        else
++            wasm_v128_store(dst, sum);
 +        src += stride;
 +        dst += stride;
 +    }
 +}
 +
++static void put_chroma8(uint8_t *dst, const uint8_t *src, ptrdiff_t stride, int h, int x, int y)
++{
++    chroma(dst, src, stride, h, x, y, 0, 1);
++}
++
++static void avg_chroma8(uint8_t *dst, const uint8_t *src, ptrdiff_t stride, int h, int x, int y)
++{
++    chroma(dst, src, stride, h, x, y, 1, 1);
++}
++
 +static void put_chroma10(uint8_t *dst, const uint8_t *src, ptrdiff_t stride, int h, int x, int y)
 +{
-+    chroma10(dst, src, stride, h, x, y, 0);
++    chroma(dst, src, stride, h, x, y, 0, 2);
 +}
 +
 +static void avg_chroma10(uint8_t *dst, const uint8_t *src, ptrdiff_t stride, int h, int x, int y)
 +{
-+    chroma10(dst, src, stride, h, x, y, 1);
++    chroma(dst, src, stride, h, x, y, 1, 2);
 +}
 +#endif
 +
  av_cold void ff_h264chroma_init(H264ChromaContext *c, int bit_depth)
  {
-@@ -49,5 +90,10 @@
+@@ -49,5 +108,13 @@
      }
 
 -#if ARCH_AARCH64
 +#if defined(__wasm_simd128__)
-+    if (bit_depth == 10) {
++    if (bit_depth == 8) {
++        c->put_h264_chroma_pixels_tab[0] = put_chroma8;
++        c->avg_h264_chroma_pixels_tab[0] = avg_chroma8;
++    } else if (bit_depth == 10) {
 +        c->put_h264_chroma_pixels_tab[0] = put_chroma10;
 +        c->avg_h264_chroma_pixels_tab[0] = avg_chroma10;
 +    }

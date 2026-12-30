@@ -12,7 +12,9 @@ DEBUG_FLAGS = -g -gsource-map --source-map-base http://localhost:1234/dist/ -s A
 # Each name below is a place that calls a pointer which is never the JS read: av_vlog calls the log
 # callback, buffer_replace and av_refstruct_unref call free callbacks, ff_get_buffer calls
 # get_buffer2, __vfprintf_internal calls its output sink and ff_tx_init_subtx calls a transform's init.
-# The speed build inlines av_vlog and buffer_replace, so only list them with --enable-small.
+# The H.264 and HEVC routines dispatch pixel operations on packets already in memory. The hls_ names
+# are HEVC syntax decoding. AAC and the resampler similarly call transforms on supplied samples.
+# Only list the extra functions for --enable-small, since the speed build inlines some of them.
 #
 # Measured: instrumented code share 82.6% -> 66.9%, wasm 13139757 -> 11817023 bytes (-10.1%), and a
 # full remux of h264-pcm.mkv 737.7ms -> 634.7ms median over 12 runs (-14.0%, ranges not overlapping).
@@ -46,6 +48,10 @@ SMALL ?= $(shell grep -l '^CONFIG_SMALL=yes$$' /tmp/ffmpeg-*/ffbuild/config.mak 
 ASYNCIFY_REMOVE = '__vfprintf_internal','av_refstruct_unref','ff_get_buffer','ff_tx_init_subtx'
 ifneq ($(SMALL),)
 ASYNCIFY_REMOVE := 'av_vlog','buffer_replace',$(ASYNCIFY_REMOVE)
+ASYNCIFY_REMOVE := 'ff_h264_hl_decode_mb','ff_h264_filter_mb','h264_find_frame_end',$(ASYNCIFY_REMOVE)
+ASYNCIFY_REMOVE := 'ff_hevc_hls_residual_coding','ff_hevc_hls_filter',$(ASYNCIFY_REMOVE)
+ASYNCIFY_REMOVE := 'hls_coding_quadtree','hls_prediction_unit','hls_transform_tree',$(ASYNCIFY_REMOVE)
+ASYNCIFY_REMOVE := 'aac_encode_frame','swri_audio_convert','swri_rematrix',$(ASYNCIFY_REMOVE)
 endif
 
 # DYNAMIC_EXECUTION=0: embind otherwise compiles every invoker and emval method caller with `new Function`,

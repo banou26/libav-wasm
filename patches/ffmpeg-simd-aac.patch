@@ -1,7 +1,8 @@
-For FFmpeg 9.1 after ffmpeg-aac-retry.patch. Evaluate four scalefactors in parallel,
-preserving the earliest predecessor on ties. Alternate the two Viterbi cost rows.
-The NMR encoder visits each combination of band, window and scale only once per
-pass, so skip filling its per-pass cache and computing unused reconstruction energy.
+For FFmpeg 9.1 after ffmpeg-aac-retry.patch. Evaluate four scalefactors in parallel
+on both grids, preserving the earliest predecessor on ties. Alternate the two Viterbi
+cost rows. The NMR encoder visits each combination of band, window and scale only
+once per pass, so skip filling its per-pass cache and computing unused reconstruction
+energy.
 
 For the unsigned pair codebooks, score four magnitudes together. Keep both rounding
 steps of the scalar escape code and add the costs in the original order. Only the
@@ -17,20 +18,22 @@ cost calculation changes. The bitstream writer uses the usual FFmpeg routines.
 +#endif
 
  static void abs_pow34_v(float *out, const float *in, const int size)
-@@ -59,5 +62,29 @@
+@@ -59,5 +62,31 @@
      const int dhi = FFUDIV(mdiff + base, step);
 
 -    for (int o = 0; o < n_cur; o++) {
 +    int o = 0;
 +
 +#ifdef __wasm_simd128__
-+    /* Four adjacent candidates on the fine grid share the complete set of
++    /* Four adjacent candidates on a unit grid share the complete set of
 +     * predecessors when both extreme deltas are legal. Strict comparison
 +     * keeps the earliest predecessor on ties, as in the scalar search. */
-+    if (step == 1 && base - (n_prev - 1) >= -mdiff && base + n_cur - 1 <= mdiff) {
++    if (n_cur >= 4 && step == 1 && base - (n_prev - 1) >= -mdiff && base + n_cur - 1 <= mdiff) {
 +        const v128_t inf = wasm_f32x4_splat(FLT_MAX);
-+        for (; o + 4 <= n_cur; o += 4) {
-+            const float *edge = lamsf + (base + mdiff + o);
++        for (; o < n_cur; o += 4) {
++            /* Overlap the last group to stay within node and avoid a scalar tail. */
++            const int start = FFMIN(o, n_cur - 4);
++            const float *edge = lamsf + (base + mdiff + start);
 +            v128_t bestc = inf, best = wasm_i32x4_splat(0);
 +            for (int op = 0; op < n_prev; op++) {
 +                v128_t cost = wasm_f32x4_add(wasm_f32x4_splat(dpp[op]), wasm_v128_load(edge - op));
@@ -38,10 +41,10 @@ cost calculation changes. The bitstream writer uses the usual FFmpeg routines.
 +                bestc = wasm_v128_bitselect(cost, bestc, lower);
 +                best = wasm_v128_bitselect(wasm_i32x4_splat(op), best, lower);
 +            }
-+            wasm_v128_store(dp + o, wasm_v128_bitselect(inf, wasm_f32x4_add(wasm_v128_load(node + o), bestc),
++            wasm_v128_store(dp + start, wasm_v128_bitselect(inf, wasm_f32x4_add(wasm_v128_load(node + start), bestc),
 +                                                        wasm_f32x4_eq(bestc, inf)));
 +            best = wasm_i8x16_shuffle(best, best, 0,4,8,12, 0,0,0,0, 0,0,0,0, 0,0,0,0);
-+            wasm_v128_store32_lane(bp + o, best, 0);
++            wasm_v128_store32_lane(bp + start, best, 0);
 +        }
 +    }
 +#endif
@@ -50,7 +53,7 @@ cost calculation changes. The bitstream writer uses the usual FFmpeg routines.
          const int edge   = base + o * step + mdiff;
 --- a/libavcodec/aaccoder_nmr.h
 +++ b/libavcodec/aaccoder_nmr.h
-@@ -198,5 +198,6 @@
+@@ -198,14 +198,38 @@
                         float lo_l, float hi_l, int iters)
  {
 -    float dp[NMR_NCAND], dpp[NMR_NCAND], node[NMR_NCAND];
@@ -58,14 +61,57 @@ cost calculation changes. The bitstream writer uses the usual FFmpeg routines.
 +    float *dp = rows[0], *dpp = rows[1];
      float lamsf[2*SCALE_MAX_DIFF + 1];   /* lam*sfdiff bit cost, per lambda */
      uint8_t bp[128][NMR_NCAND];
-@@ -217,5 +218,5 @@
+     float lam = 1.0f;
++#if defined(__wasm_simd128__) && NMR_COARSE
++    /* A coarse step changes the delta by eight, keeping its remainder.
++     * Store each remainder in its own row so four consecutive candidates
++     * can load four consecutive costs. Cover every possible difference
++     * between scalefactors, with infinite cost outside the legal range. */
++    enum { radius = (SCALE_MAX_POS + NMR_COARSE - 1) / NMR_COARSE };
++    float coarse[NMR_COARSE][2 * radius + 1];
++#endif
+
+     if (nact <= 0)
+         return lam;
+
++#if defined(__wasm_simd128__) && NMR_COARSE
++    if (step == NMR_COARSE)
++        for (int r = 0; r < NMR_COARSE; r++)
++            for (int i = 0; i <= 2 * radius; i++)
++                coarse[r][i] = INFINITY;
++#endif
++
+     for (int it = 0; it < iters; it++) {
+         lam = sqrtf(lo_l * hi_l);
++#if defined(__wasm_simd128__) && NMR_COARSE
++        if (step == NMR_COARSE) {
++            for (int i = 0; i <= 2*SCALE_MAX_DIFF; i++) {
++                int d = radius * NMR_COARSE - SCALE_MAX_DIFF + i;
++                coarse[d % NMR_COARSE][d / NMR_COARSE] = lam * ff_aac_scalefactor_bits[i];
++            }
++        } else
++#endif
+         for (int i = 0; i <= 2*SCALE_MAX_DIFF; i++)
+             lamsf[i] = lam * ff_aac_scalefactor_bits[i];   /* edge cost for this lambda */
+@@ -217,8 +241,16 @@
          for (int k = 1; k < nact; k++) {
              int b = act[k], pb = act[k-1];
 -            memcpy(dpp, dp, sizeof(dp));
 +            FFSWAP(float *, dp, dpp);
              for (int o = 0; o < bnc[b]; o++)
                  node[o] = nd[b][o] + lam * nb[b][o];
-@@ -268,7 +269,8 @@
+             /* dp[o] = node[o] + min_op(dpp[op] + edge cost) */
++#if defined(__wasm_simd128__) && NMR_COARSE
++            if (step == NMR_COARSE) {
++                int d = radius * NMR_COARSE + blo[b] - blo[pb];
++                s->aacdsp.nmr_trellis_step(dp, bp[k], dpp, node, coarse[d % NMR_COARSE],
++                                           bnc[b], bnc[pb], d / NMR_COARSE - radius, 1, radius);
++                continue;
++            }
++#endif
+             s->aacdsp.nmr_trellis_step(dp, bp[k], dpp, node, lamsf,
+                                        bnc[b], bnc[pb], blo[b] - blo[pb], step,
+@@ -268,7 +300,8 @@
          for (int w2 = 0; w2 < sce->ics.group_len[w]; w2++) {
              int bb;
 -            dist += quantize_band_cost_cached(s, w + w2, g, sce->coeffs + start + w2*128,
@@ -77,13 +123,13 @@ cost calculation changes. The bitstream writer uses the usual FFmpeg routines.
 +                                       sf, cb, 1.0f, INFINITY, &bb, NULL);
              btot += bb;
          }
-@@ -527,5 +529,4 @@
+@@ -527,5 +560,4 @@
 
      s->aacdsp.abs_pow34(s->scoefs, sce->coeffs, 1024);
 -    ff_quantize_band_cost_cache_init(s);
 
      /* TNS synthesis gain per band: the decoder re-amplifies residual-domain
-@@ -1009,7 +1010,6 @@
+@@ -1009,7 +1041,6 @@
              if (!t->nact)
                  continue;
 -            /* the pow34 spectrum and the quantize cache are per-channel state */

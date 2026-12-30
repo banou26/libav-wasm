@@ -2,6 +2,8 @@ FFmpeg's Wasm routines cover HEVC transforms and eight-bit sample adaptive offse
 filtering. Extend the filters to Main 10 with an eight-pixel lookup of signed offsets,
 keeping the C tails. On eight-bit video, expand and combine integer-position motion
 predictions in eight lanes. The largest signed 16-bit sum clips to 255 after shifting.
+The deblocking filter compares adjacent motion fields a row at a time. Use unaligned
+word and vector loads within the same byte ranges as FFmpeg's memcmp.
 
 --- a/libavcodec/h26x/h2656_sao_template.c
 +++ b/libavcodec/h26x/h2656_sao_template.c
@@ -130,3 +132,60 @@ predictions in eight lanes. The largest signed 16-bit sum clips to 255 after shi
 +        for (; x < width; x++)
              dst[x] = av_clip_pixel(((src[x] << (14 - BIT_DEPTH)) + src2[x] + offset) >> shift);
          src  += srcstride;
+--- a/libavcodec/hevc/filter.c
++++ b/libavcodec/hevc/filter.c
+@@ -24,6 +24,10 @@
+
+ #include "libavutil/common.h"
+ #include "libavutil/internal.h"
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#include "libavutil/intreadwrite.h"
++#endif
+
+ #include "hevcdec.h"
+ #include "libavcodec/progressframe.h"
+@@ -676,13 +680,34 @@
+
+ static av_always_inline int mvf_equal(const MvField *a, const MvField *b)
+ {
+-    return !memcmp(a, b, offsetof(MvField, pred_flag) + sizeof(a->pred_flag));
++    const size_t size = offsetof(MvField, pred_flag) + sizeof(a->pred_flag);
++#ifdef __wasm_simd128__
++    /* Two overlapping loads cover the eleven meaningful bytes. The final
++     * padding byte is outside the comparison, even at a picture edge. */
++    if (size >= 8 && size <= 12)
++        return !((AV_RN64(a) ^ AV_RN64(b)) |
++                 (AV_RN32((const uint8_t *)a + size - 4) ^ AV_RN32((const uint8_t *)b + size - 4)));
++#endif
++    return !memcmp(a, b, size);
+ }
+
+ static av_always_inline int mvf_run_equal(const MvField *a, const MvField *b, int m)
+ {
+     const size_t tail = offsetof(MvField, pred_flag) + sizeof(a->pred_flag);
+
++#ifdef __wasm_simd128__
++    if (m == 3 || m == 4 || m == 7 || m == 12 || m == 15) {
++        const uint8_t *p = (const uint8_t *)a, *q = (const uint8_t *)b;
++        /* Match the same byte range as memcmp, including padding between
++         * fields. End the last vector exactly at the last pred_flag. */
++        const size_t last = m * sizeof(*a) + tail - 16;
++        for (size_t i = 0; i < last; i += 16)
++            if (wasm_v128_any_true(wasm_v128_xor(wasm_v128_load(p + i), wasm_v128_load(q + i))))
++                return 0;
++        return !wasm_v128_any_true(wasm_v128_xor(wasm_v128_load(p + last), wasm_v128_load(q + last)));
++    }
++    return mvf_equal(a, b);
++#else
+     switch (m) {
+     case 15: return !memcmp(a, b, 15 * sizeof(*a) + tail);
+     case 12: return !memcmp(a, b, 12 * sizeof(*a) + tail);
+@@ -691,6 +716,7 @@
+     case  3: return !memcmp(a, b,  3 * sizeof(*a) + tail);
+     default: return !memcmp(a, b, tail);
+     }
++#endif
+ }
+
+ static int boundary_strength(const HEVCContext *s, const MvField *curr, const MvField *neigh,

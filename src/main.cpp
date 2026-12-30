@@ -271,14 +271,17 @@ struct Fragment {
     used = capacity = 0;
   }
 
-  int append(const uint8_t* data, size_t size, bool before_payload) {
+  int append(const uint8_t* data, size_t size, bool before_payload, int64_t trailer) {
     if (size > INT_MAX - used) return AVERROR(ERANGE);
     const size_t end = used + size;
     if (end > capacity) {
       size_t total = end;
       if (before_payload && size >= 8 && AV_RB32(data + size - 4) == MKBETAG('m','d','a','t')) {
         const uint32_t box = AV_RB32(data + size - 8);
-        if (box >= 8 && box - 8 <= INT_MAX - end) total += box - 8;
+        if (box >= 8 && box - 8 <= INT_MAX - end) {
+          total += box - 8;
+          if (trailer > 0 && trailer <= INT_MAX - total) total += trailer;
+        }
       }
       // An init segment or a final trailer can accompany the fragment in the same read.
       // Report failures through AVIO so movenc restores direct mode and drops all packet references.
@@ -301,7 +304,7 @@ struct Fragment {
 #else
   std::vector<uint8_t> bytes;
   void clear() { bytes.clear(); }
-  int append(const uint8_t* data, size_t size, bool) {
+  int append(const uint8_t* data, size_t size, bool, int64_t) {
     try { bytes.insert(bytes.end(), data, data + size); }
     catch (const bad_alloc&) { return AVERROR(ENOMEM); }
     return size;
@@ -677,7 +680,7 @@ public:
   std::string video_mime_type;
   std::string audio_mime_type;
 
-  // whether av_write_trailer has already run against the CURRENT output context
+  // Set on entry to av_write_trailer so its writes can reserve the final index.
   bool output_finalized = false;
   int64_t header_bytes = 0;
   Fragment output;
@@ -3646,8 +3649,8 @@ public:
               flush_pending_audio(AV_NOPTS_VALUE);
               flush_pending_video(AV_NOPTS_VALUE);
               avio_flush(output_format_context->pb);
-              const int trailer = av_write_trailer(output_format_context);
               output_finalized = true;
+              const int trailer = av_write_trailer(output_format_context);
               frag_open = false;
               check_output(trailer);
             }
@@ -4002,7 +4005,12 @@ private:
       self->wrote = true;
     }
     const auto* io = self->output_avio_context;
-    return self->output.append(buf, buf_size, io->direct && buf == io->buffer);
+    const bool before_payload = io->direct && buf == io->buffer;
+    // Reserve the index alongside the last fragment to avoid copying its media again.
+    int64_t trailer = 0;
+    if (before_payload && self->output_finalized && self->output_format_context->priv_data)
+      av_opt_get_int(self->output_format_context->priv_data, "mfra_size", 0, &trailer);
+    return self->output.append(buf, buf_size, before_payload, trailer);
   }
 };
 

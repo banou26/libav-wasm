@@ -1719,6 +1719,95 @@ test.describe('a worker that fails', () => {
 })
 
 test.describe('byte offsets', () => {
+  test('MP4 sample sizes survive a split read in both stsz and compact stz2', { tag: '@both' }, async ({ page }) => {
+    await open(page)
+    const results = await page.evaluate(async () => {
+      const name = 'h264-aac.mp4'
+      const input = await (await fetch('/media?name=' + name)).arrayBuffer()
+      const text = new TextDecoder('latin1').decode(input)
+      const view = new DataView(input)
+      const tag = (at, type) => new Uint8Array(input, at, 4).set(new TextEncoder().encode(type))
+      // This fixture stores each picture in its own chunk. Hide the audio track so mdat is just the video bytes.
+      tag(text.lastIndexOf('trak'), 'free')
+      const moov = text.lastIndexOf('moov')
+      const sizes = text.indexOf('stsz', moov) + 16
+      const offsets = text.indexOf('stco', sizes) + 12
+      const count = view.getUint32(sizes - 4)
+      if (count !== 300 || view.getUint32(offsets - 4) !== count) throw new Error('Expected one chunk per picture')
+      const pos = i => view.getUint32(offsets + i * 4)
+      const lengths = Array.from({ length: count }, (_, i) => view.getUint32(sizes + i * 4))
+      const expected = lengths.map((n, i) => new Uint8Array(input, pos(i), n))
+      const remux = async () => {
+        const split = sizes + 1
+        let resumed = false
+        const film = await window.harness.software(name, {
+          video: 'passthrough', bufferSize: 8192,
+          read: async (offset, size) => {
+            if (offset === split) resumed = true
+            return input.slice(offset, offset < split ? Math.min(offset + size, split) : offset + size)
+          },
+        })
+        try {
+          const { data, indexes, timestampOffset } = await film.init()
+          const state = {
+            tracks: new Map(), defaults: new Map(), editLists: 0,
+            samples: { video: [], audio: [] }, videoFragments: [], videoPackets: [],
+          }
+          window.harness.readMp4(state, data, true)
+          for (let call = 0; call < 60; call++) {
+            const { data, finished } = await film.read()
+            window.harness.readMp4(state, data, true)
+            if (!finished) continue
+            return {
+              resumed,
+              keys: indexes.map(({ index, pos: at }) => at === pos(index) ? index : -1),
+              count: state.videoPackets.length,
+              mismatch: state.videoPackets.findIndex((bytes, i) =>
+                Math.round((state.samples.video[i] + timestampOffset) * 90_000) !== i * 9_000 ||
+                bytes.length !== expected[i]?.length ||
+                bytes.some((v, j) => v !== expected[i][j])),
+            }
+          }
+          throw new Error('Missing end of MP4')
+        } finally { await film.destroy() }
+      }
+      const stsz = await remux()
+      // Fit the 16-bit table and a free box in the original space, keeping every chunk at its original offset.
+      view.setUint32(sizes - 20, 20 + count * 2)
+      tag(sizes - 16, 'stz2')
+      view.setUint32(sizes - 8, 16)
+      lengths.forEach((n, i) => view.setUint16(sizes + i * 2, n))
+      view.setUint32(sizes + count * 2, count * 2)
+      tag(sizes + count * 2 + 4, 'free')
+      return { stsz, stz2: await remux() }
+    })
+    const expected = { resumed: true, keys: Array.from({ length: 15 }, (_, i) => i * 20), count: 300, mismatch: -1 }
+    expect(results).toEqual({ stsz: expected, stz2: expected })
+  })
+
+  test('the last MP4 picture is visible only if the edit extends past its timestamp', { tag: '@both' }, async ({ page }) => {
+    await open(page)
+    const ends = await page.evaluate(async () => {
+      const name = 'h264-aac.mp4'
+      const input = await (await fetch('/media?name=' + name)).arrayBuffer()
+      const text = new TextDecoder('latin1').decode(input)
+      const view = new DataView(input)
+      const moov = text.lastIndexOf('moov')
+      const scale = view.getUint32(text.indexOf('mvhd', moov) + 16)
+      const edit = text.indexOf('elst', moov) + 12
+      if (!scale || view.getUint32(edit) !== 30 * scale) throw new Error('Expected one full-length video edit')
+      const lastGroup = async ms => {
+        view.setUint32(edit, Math.round(ms * scale / 1000))
+        const read = async (offset, size) => input.slice(offset, offset + size)
+        const { pictures } = await window.harness.follow(name, { read, seek: 28 })
+        return pictures.map(p => p.ptsMs)
+      }
+      return [await lastGroup(29_900), await lastGroup(29_901)]
+    })
+    const group = Array.from({ length: 20 }, (_, i) => 28_000 + i * 100)
+    expect(ends).toEqual([group.slice(0, -1), group])
+  })
+
   test('the header survives heap growth while returning a dense index', { tag: '@both' }, async ({ page }) => {
     await open(page)
     const result = await page.evaluate(async () => {

@@ -1,0 +1,162 @@
+MP4 indexes can contain hundreds of thousands of samples. Read the usual 32-bit
+sizes directly into their final array, and prepare per-sample trace arguments only
+when tracing. Keep the original video index and timing table when a single edit
+plays every sample at its original time.
+
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -3787,7 +3787,7 @@
+     MOVStreamContext *sc;
+     unsigned int i, entries, sample_size, field_size, num_bytes;
+     GetBitContext gb;
+-    unsigned char* buf;
++    unsigned char *buf = NULL;
+     int ret;
+
+     if (c->trak_index < 0) {
+@@ -3841,13 +3841,17 @@
+
+     num_bytes = (entries*field_size+4)>>3;
+
+-    buf = av_malloc(num_bytes+AV_INPUT_BUFFER_PADDING_SIZE);
+-    if (!buf) {
+-        av_freep(&sc->sample_sizes);
+-        return AVERROR(ENOMEM);
+-    }
+-
+-    ret = ffio_read_size(pb, buf, num_bytes);
++    /* A 32-bit size can be read into its final slot and byte-swapped in
++     * place. Only compact fields need the bit reader and its padding. */
++    if (field_size != 32) {
++        buf = av_malloc(num_bytes + AV_INPUT_BUFFER_PADDING_SIZE);
++        if (!buf) {
++            av_freep(&sc->sample_sizes);
++            return AVERROR(ENOMEM);
++        }
++    }
++
++    ret = ffio_read_size(pb, buf ? buf : (uint8_t *)sc->sample_sizes, num_bytes);
+     if (ret < 0) {
+         av_freep(&sc->sample_sizes);
+         av_free(buf);
+@@ -3855,10 +3859,11 @@
+         return 0;
+     }
+
+-    init_get_bits(&gb, buf, 8*num_bytes);
++    if (buf)
++        init_get_bits(&gb, buf, 8*num_bytes);
+
+     for (i = 0; i < entries; i++) {
+-        sc->sample_sizes[i] = get_bits_long(&gb, field_size);
++        sc->sample_sizes[i] = buf ? get_bits_long(&gb, field_size) : av_be2ne32(sc->sample_sizes[i]);
+         if (sc->sample_sizes[i] > INT64_MAX - sc->data_size) {
+             av_free(buf);
+             av_log(c->fc, AV_LOG_ERROR, "Sample size overflow in STSZ\n");
+@@ -4570,6 +4575,7 @@
+  */
+ static void mov_fix_index(MOVContext *mov, AVStream *st)
+ {
++    const int trace = av_log_get_level() >= AV_LOG_TRACE;
+     MOVStreamContext *msc = st->priv_data;
+     FFStream *const sti = ffstream(st);
+     AVIndexEntry *e_old = sti->index_entries;
+@@ -4618,6 +4624,28 @@
+     }
+     msc->current_index_range = msc->index_ranges;
+
++    /* A single full-length video edit starting at zero leaves the sample
++     * table intact. With no composition offsets and one time entry per
++     * sample, the original decoding times already match the edit.
++     * Keep the ranges used to translate seeks into original sample IDs. */
++    if (!trace && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
++        msc->elst_count == 1 && msc->elst_data[0].time == 0 && mov->time_scale > 0 &&
++        !msc->ctts_count && !msc->dts_shift && msc->sample_count == nb_old &&
++        nb_old == tts_count_old && e_old[0].timestamp == 0 &&
++        (e_old[0].flags & AVINDEX_KEYFRAME) &&
++        get_edit_list_entry(mov, msc, 0, &edit_list_media_time, &edit_list_duration, mov->time_scale) &&
++        edit_list_duration < INT64_MAX && e_old[nb_old - 1].timestamp < edit_list_duration) {
++        msc->index_ranges[0] = (MOVIndexRange){ 0, nb_old };
++        msc->index_ranges[1] = (MOVIndexRange){ 0, 0 };
++        msc->tts_index = msc->tts_sample = 0;
++        msc->current_index = 0;
++        msc->min_corrected_pts = 0;
++        st->start_time = 0;
++        st->duration = FFMIN(st->duration, edit_list_duration);
++        st->codecpar->initial_padding = sti->skip_samples;
++        return;
++    }
++
+     // Clean AVStream from traces of old index
+     sti->index_entries = NULL;
+     sti->index_entries_allocated_size = 0;
+@@ -4726,8 +4754,9 @@
+
+             if (tts_data_old && tts_index_old < tts_count_old) {
+                 curr_ctts = tts_data_old[tts_index_old].offset;
+-                av_log(mov->fc, AV_LOG_TRACE, "stts: %"PRId64" ctts: %"PRId64", tts_index: %"PRId64", tts_count: %"PRId64"\n",
+-                       curr_cts, curr_ctts, tts_index_old, tts_count_old);
++                if (trace)
++                    av_log(mov->fc, AV_LOG_TRACE, "stts: %"PRId64" ctts: %"PRId64", tts_index: %"PRId64", tts_count: %"PRId64"\n",
++                           curr_cts, curr_ctts, tts_index_old, tts_count_old);
+                 curr_cts += curr_ctts;
+                 tts_sample_old++;
+                 if (tts_sample_old == tts_data_old[tts_index_old].count) {
+@@ -5028,6 +5057,7 @@
+
+ static void mov_build_index(MOVContext *mov, AVStream *st)
+ {
++    const int trace = av_log_get_level() >= AV_LOG_TRACE;
+     MOVStreamContext *sc = st->priv_data;
+     FFStream *const sti = ffstream(st);
+     int64_t current_offset;
+@@ -5193,9 +5223,10 @@
+                     e->size = sample_size;
+                     e->min_distance = distance;
+                     e->flags = keyframe ? AVINDEX_KEYFRAME : 0;
+-                    av_log(mov->fc, AV_LOG_TRACE, "AVIndex stream %d, sample %u, offset %"PRIx64", dts %"PRId64", "
+-                            "size %u, distance %u, keyframe %d\n", st->index, current_sample,
+-                            current_offset, current_dts, sample_size, distance, keyframe);
++                    if (trace)
++                        av_log(mov->fc, AV_LOG_TRACE, "AVIndex stream %d, sample %u, offset %"PRIx64", dts %"PRId64", "
++                                "size %u, distance %u, keyframe %d\n", st->index, current_sample,
++                                current_offset, current_dts, sample_size, distance, keyframe);
+                     if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && sti->nb_index_entries < 100)
+                         ff_rfps_add_frame(mov->fc, st, current_dts);
+                 }
+@@ -5309,9 +5340,10 @@
+                 e->size = size;
+                 e->min_distance = 0;
+                 e->flags = AVINDEX_KEYFRAME;
+-                av_log(mov->fc, AV_LOG_TRACE, "AVIndex stream %d, chunk %u, offset %"PRIx64", dts %"PRId64", "
+-                       "size %u, duration %u\n", st->index, i, current_offset, current_dts,
+-                       size, samples);
++                if (trace)
++                    av_log(mov->fc, AV_LOG_TRACE, "AVIndex stream %d, chunk %u, offset %"PRIx64", dts %"PRId64", "
++                           "size %u, duration %u\n", st->index, i, current_offset, current_dts,
++                           size, samples);
+
+                 current_offset += size;
+                 if (current_dts > INT64_MAX - samples)
+@@ -6266,6 +6298,7 @@
+
+ static int mov_read_trun(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+ {
++    const int trace = av_log_get_level() >= AV_LOG_TRACE;
+     MOVFragment *frag = &c->fragment;
+     AVStream *st = NULL;
+     FFStream *sti = NULL;
+@@ -6541,9 +6574,10 @@
+         sc->tts_data[index_entry_pos].duration = sample_duration;
+         index_entry_pos++;
+
+-        av_log(c->fc, AV_LOG_TRACE, "AVIndex stream %d, sample %d, offset %"PRIx64", dts %"PRId64", "
+-                "size %u, distance %d, keyframe %d\n", st->index,
+-                index_entry_pos, offset, dts, sample_size, distance, keyframe);
++        if (trace)
++            av_log(c->fc, AV_LOG_TRACE, "AVIndex stream %d, sample %d, offset %"PRIx64", dts %"PRId64", "
++                    "size %u, distance %d, keyframe %d\n", st->index,
++                    index_entry_pos, offset, dts, sample_size, distance, keyframe);
+         distance++;
+         dts += sample_duration;
+         offset += sample_size;

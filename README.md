@@ -211,6 +211,7 @@ The build targets `wasm32` with `-msimd128` so FFmpeg can use its WebAssembly HE
 The H.264 and HEVC probes read picture headers without reconstructing pixels. Playback and previews
 open their own decoders. When remuxing, the MP4 writer holds large unchanged video packets by reference
 until the fragment closes. It then copies the media into a transferable buffer owned by the caller.
+The last fragment reserves space for the MP4 index so appending the trailer needs no second media copy.
 Input ranges and returned fragments or video planes travel over a per-session message port.
 
 ### Two builds, one source
@@ -270,11 +271,12 @@ and encoded AAC can change. With `--baseline`, use `--compare-versions` to repor
 `mediaMatches` separately and still measure both builds. A different work count still stops the run.
 Use the packet and decoded-frame tests to check playback when the bytes differ.
 
-For fragmented MP4, 8-bit HEVC, RGB screen recordings and large packets, generate the extended set
-(about 275 MB more) and select the cases to measure.
+For MP4 with and without fragments, 8-bit H.264 and HEVC, RGB screen recordings and large packets,
+generate the extended set (about 360 MB more) and select the cases to measure.
 
 ```sh
 node scripts/benchmark-fixtures.mjs --extended
+node scripts/benchmark.mjs init:dense-index.mp4 remux:bench/movie.mp4 video:bench/avc8.mkv audio:bench/pcm.wav
 node scripts/benchmark.mjs seek:bench/fragmented.mp4 video:bench/hevc8.mkv video:bench/rgb.mkv remux:bench/big.mkv
 ```
 

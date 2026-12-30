@@ -28,9 +28,13 @@ for (const [name, codec, ...options] of [
 film('-stream_loop', '11', '-i', 'hevc.mkv', '-i', 'movie.mkv', '-map', '0:v', '-map', '1:a', '-c', 'copy', '-shortest', 'hevc.ts')
 
 if (process.argv.includes('--extended')) {
+  film('-i', 'movie.mkv', '-map', '0', '-c', 'copy', 'movie.mp4')
   film('-i', 'movie.mkv', '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+frag_keyframe+default_base_moof+skip_trailer',
     'fragmented.mp4')
   film('-f', 'lavfi', '-i', 'anoisesrc=color=pink:r=44100:seed=2:duration=15', '-ac', '2', '-c:a', 'pcm_s16le', 'pcm.wav')
+  film('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=24', '-vf', 'noise=alls=3:allf=t', '-frames:v', '72',
+    '-c:v', 'libx264', '-g', '24', '-threads', '2', '-x264-params', 'weightp=0:weightb=0:scenecut=0',
+    '-crf', '20', '-pix_fmt', 'yuv420p', 'avc8.mkv')
   film('-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=24', '-vf', 'noise=alls=3:allf=t', '-frames:v', '72',
     '-c:v', 'libx265', '-g', '24', '-threads', '2', '-x265-params', 'pools=2:frame-threads=1:log-level=error:sao=1',
     '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', 'hevc8.mkv')

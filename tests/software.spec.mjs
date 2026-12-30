@@ -143,7 +143,7 @@ for (const [name, codec, depth, chroma, count] of [
   })
 }
 
-for (const name of ['hi10-motion.mkv', 'hevc8-motion.mkv', 'hevc10-motion.mkv']) {
+for (const name of ['avc8-motion.mkv', 'hi10-motion.mkv', 'hevc8-motion.mkv', 'hevc10-motion.mkv']) {
   test(`motion and filtering match every pixel of the native decoder (${name})`, { tag: '@both' }, async ({ page }) => {
     const { stdout } = await promisify(execFile)('ffmpeg', [
       '-v', 'error', '-cpuflags', '0', '-i', join(FIXTURE_DIR, name), '-map', '0:v', '-f', 'framehash', '-hash', 'sha256', '-',

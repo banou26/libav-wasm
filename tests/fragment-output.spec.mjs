@@ -108,6 +108,53 @@ for (const codec of ['ac3', 'eac3']) {
   })
 }
 
+test('the last MP4 fragment reserves the entire trailer on its first write', { tag: '@both' }, async ({ page }, info) => {
+  await page.goto(info.project.name === 'no-jspi' ? '/?nojspi=1' : '/')
+  const result = await page.evaluate(async () => {
+    const entry = new URL(location.search ? '/no-jspi-worker.js' : '/build/worker.js', location)
+    const workerUrl = URL.createObjectURL(new Blob([`
+      const capacities = []
+      const set = Uint8Array.prototype.set
+      Uint8Array.prototype.set = function (bytes, offset) {
+        // Each copy of a moof into a new output buffer, including growth at EOF.
+        if (!offset && this.byteLength === this.buffer.byteLength && bytes.length >= 8 &&
+            bytes[4] === 109 && bytes[5] === 111 && bytes[6] === 111 && bytes[7] === 102)
+          capacities.push(this.byteLength)
+        return set.call(this, bytes, offset)
+      }
+      await import('${entry}')
+      self.addEventListener('message', ({ data }) => {
+        if (data === 'capacities') self.postMessage({ capacities })
+      })
+    `], { type: 'text/javascript' }))
+    const film = await window.harness.software('h264-aac.mkv', {
+      video: 'passthrough', workerUrl, publicPath: location.origin + '/build/',
+    })
+    try {
+      const { videoInfo } = await film.init()
+      const sizes = []
+      let chunk = await film.seek(videoInfo.duration - 6)
+      for (let i = 0; i < 16; i++) {
+        sizes.push(chunk.data.byteLength)
+        if (chunk.finished) break
+        chunk = await film.read()
+      }
+      if (!chunk.finished) throw new Error('Expected the trailer')
+      const capacities = await new Promise(resolve => {
+        film.worker.addEventListener('message', ({ data }) => { if (data?.capacities) resolve(data.capacities) })
+        film.worker.postMessage('capacities')
+      })
+      return { sizes, capacities, last: window.harness.topBoxes(chunk.data) }
+    } finally {
+      await film.destroy()
+      URL.revokeObjectURL(workerUrl)
+    }
+  })
+  expect(result.last).toEqual(['moof', 'mdat', 'mfra'])
+  expect(result.sizes.length).toBeGreaterThan(1)
+  expect(result.capacities).toEqual(result.sizes)
+})
+
 for (const part of ['header', 'media']) {
   test(`a failed allocation cannot return a partial MP4 ${part}`, { tag: '@both' }, async ({ page }, info) => {
     await page.goto(info.project.name === 'no-jspi' ? '/?nojspi=1' : '/')

@@ -1,47 +1,81 @@
-The MP4 writer and Annex B parsers scan the same video for 00 00 01. Test 16
-candidate positions at once. Skip 64 where every byte is nonzero. The parsers
-still handle split prefixes from their own state at the ends of packets.
+The MP4 writer and Annex B parsers scan the same video for 00 00 01. Skip
+blocks with no zero pairs and check the remaining candidates 16 at a time.
+The parsers retain split prefixes across packets. The shared H.264 and HEVC
+bitstream reader also checks for 00 00 03 before removing escape bytes.
 
 --- a/libavcodec/startcode.h
 +++ b/libavcodec/startcode.h
-@@ -28,4 +28,37 @@
+@@ -28,4 +28,47 @@
  #include <stdint.h>
 
 +#ifdef __wasm_simd128__
 +#include <wasm_simd128.h>
 +
-+/* Search count possible starts of 00 00 01. Two more bytes follow the last
-+ * candidate. Only a block containing a zero needs the two overlapping loads. */
-+static inline int ff_wasm_startcode(const uint8_t *p, int count)
++/* Test count possible prefixes, with two bytes after the last candidate.
++ * OR adjacent bytes so a zero lane means two consecutive zeros. An isolated
++ * zero is common in compressed data and need not stop the 64-byte scan. */
++static inline int ff_wasm_prefix(const uint8_t *p, int count, uint8_t mask_byte)
 +{
 +    int i = 0;
 +    const v128_t zero = wasm_i8x16_splat(0);
 +    const v128_t one  = wasm_i8x16_splat(1);
++    const v128_t keep = wasm_i8x16_splat(mask_byte);
 +    for (; count - i >= 64; i += 64) {
-+        v128_t a = wasm_u8x16_min(wasm_v128_load(p + i),      wasm_v128_load(p + i + 16));
-+        v128_t b = wasm_u8x16_min(wasm_v128_load(p + i + 32), wasm_v128_load(p + i + 48));
-+        if (!wasm_i8x16_all_true(wasm_u8x16_min(a, b)))
++        const uint8_t *q = p + i;
++        v128_t a = wasm_v128_or(wasm_v128_load(q),      wasm_v128_load(q + 1));
++        v128_t b = wasm_v128_or(wasm_v128_load(q + 16), wasm_v128_load(q + 17));
++        v128_t c = wasm_v128_or(wasm_v128_load(q + 32), wasm_v128_load(q + 33));
++        v128_t d = wasm_v128_or(wasm_v128_load(q + 48), wasm_v128_load(q + 49));
++        if (!wasm_i8x16_all_true(wasm_u8x16_min(wasm_u8x16_min(a, b), wasm_u8x16_min(c, d))))
 +            break;
 +    }
 +    for (; count - i >= 16; i += 16) {
 +        v128_t first = wasm_v128_load(p + i);
 +        if (!wasm_i8x16_all_true(first)) {
 +            v128_t pair = wasm_v128_or(first, wasm_v128_load(p + i + 1));
-+            v128_t last = wasm_v128_xor(one, wasm_v128_load(p + i + 2));
++            v128_t last = wasm_v128_xor(one, wasm_v128_and(wasm_v128_load(p + i + 2), keep));
 +            unsigned mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_or(pair, last), zero));
 +            if (mask)
 +                return i + __builtin_ctz(mask);
 +        }
 +    }
 +    for (; i < count; i++)
-+        if (!p[i] && !p[i + 1] && p[i + 2] == 1)
++        if (!p[i] && !p[i + 1] && (p[i + 2] & mask_byte) == 1)
 +            break;
 +    return i;
++}
++
++static inline int ff_wasm_startcode(const uint8_t *p, int count)
++{
++    return ff_wasm_prefix(p, count, 0xff);
 +}
 +#endif
 +
  const uint8_t *avpriv_find_start_code(const uint8_t *p,
                                        const uint8_t *end,
+--- a/libavcodec/h2645_parse.c
++++ b/libavcodec/h2645_parse.c
+@@ -31,4 +31,5 @@
+ #include "h264.h"
+ #include "h2645_parse.h"
++#include "startcode.h"
+ #include "vvc.h"
+
+@@ -51,5 +52,13 @@
+             break;                                                      \
+         }
+-#if HAVE_FAST_UNALIGNED
++#if defined(__wasm_simd128__)
++    /* Match either a start code (00 00 01) or an escape (00 00 03).
++     * With neither, the entire source is already unescaped. */
++    i = ff_wasm_prefix(src, length - 2, 0xfd);
++    if (i >= length - 2)
++        i = length;
++    else if (src[i + 2] == 1)
++        length = i;
++#elif HAVE_FAST_UNALIGNED
+ #define FIND_FIRST_ZERO                                                 \
+         if (i > 0 && !src[i])                                           \
 --- a/libavcodec/hevc/parser.c
 +++ b/libavcodec/hevc/parser.c
 @@ -28,4 +28,5 @@

@@ -224,14 +224,14 @@ export const FIXTURES = [
     maps: ['-map', '0:v'],
     args: ['-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast', '-g', '1', '-movflags', '+faststart'],
   },
-  {
-    name: 'hi10-motion.mkv',
-    why: 'moving chroma and B-frames exercise fractional motion compensation and rounded averages in 10-bit H.264',
+  ...['yuv420p', 'yuv420p10le'].map((format, i) => ({
+    name: i ? 'hi10-motion.mkv' : 'avc8-motion.mkv',
+    why: 'moving chroma and unweighted B-frames exercise H.264 fractional motion compensation and rounded averages',
     seconds: 3,
     inputs: ['-f', 'lavfi', '-i', 'testsrc2=size=318x238:rate=12'],
     maps: ['-map', '0:v'],
-    args: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p10le', '-bf', '3', '-g', '18', '-x264-params', 'weightp=0:weightb=0:scenecut=0'],
-  },
+    args: ['-c:v', 'libx264', '-pix_fmt', format, '-bf', '3', '-g', '18', '-x264-params', 'weightp=0:weightb=0:scenecut=0'],
+  })),
   ...['yuv420p', 'yuv420p10le'].map((format, i) => ({
     name: `hevc${i ? 10 : 8}-motion.mkv`,
     why: 'HEVC prediction and sample adaptive offset filtering at cropped edges and across B-frames',

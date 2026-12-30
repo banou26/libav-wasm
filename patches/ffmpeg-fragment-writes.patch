@@ -9,6 +9,9 @@ the muxer can fill in the next box sizes. Retain a track buffer up to 16 MiB.
 A seek reuses the initialization segment. Skip regenerating both header boxes and
 assign the track IDs even when a short audio stream has no packets left.
 
+Count the MP4 random access index as its entries are added. Its size is known
+when the final fragment header is flushed, before the media leaves Wasm.
+
 --- a/libavformat/movenc.h
 +++ b/libavformat/movenc.h
 @@ -91,6 +91,11 @@
@@ -34,25 +37,54 @@ assign the track IDs even when a short audio stream has no packets left.
      AVIOContext *mdat_buf;
      int64_t     data_offset;
      int         frag_discont;
-@@ -227,6 +236,7 @@
+@@ -227,6 +236,8 @@
      int iods_video_profile;
      int iods_audio_profile;
 
++    int64_t mfra_size;
 +    int reuse_init;
      int moov_written;
      int fragments;
      int max_fragment_duration;
 --- a/libavformat/movenc.c
 +++ b/libavformat/movenc.c
-@@ -119,6 +119,7 @@
+@@ -119,6 +119,8 @@
      { "mov_gamma", "gamma value for gama atom", offsetof(MOVMuxContext, gamma), AV_OPT_TYPE_FLOAT, {.dbl = 0.0 }, 0.0, 10, AV_OPT_FLAG_ENCODING_PARAM},
      { "movie_timescale", "set movie timescale", offsetof(MOVMuxContext, movie_timescale), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, AV_OPT_FLAG_ENCODING_PARAM},
      FF_RTP_FLAG_OPTS(MOVMuxContext, rtp_flags),
++    { "mfra_size", "Bytes to reserve for the MP4 fragment index", offsetof(MOVMuxContext, mfra_size), AV_OPT_TYPE_INT64, {.i64 = 0}, 0, INT64_MAX, AV_OPT_FLAG_ENCODING_PARAM | AV_OPT_FLAG_READONLY },
 +    { "reuse_init", "Continue a fragmented MP4 after its initialization segment", offsetof(MOVMuxContext, reuse_init), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, AV_OPT_FLAG_ENCODING_PARAM },
      { "skip_iods", "Skip writing iods atom.", offsetof(MOVMuxContext, iods_skip), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, AV_OPT_FLAG_ENCODING_PARAM},
      { "use_editlist", "use edit list", offsetof(MOVMuxContext, use_editlist), AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, AV_OPT_FLAG_ENCODING_PARAM},
      { "use_stream_ids_as_track_ids", "use stream ids as track ids", offsetof(MOVMuxContext, use_stream_ids_as_track_ids), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, AV_OPT_FLAG_ENCODING_PARAM},
-@@ -6822,6 +6823,23 @@
+@@ -5952,6 +5954,14 @@
+                 return AVERROR(ENOMEM);
+             track->frag_info_capacity = new_capacity;
+         }
++        /* mov_write_mfra_tag writes an 8-byte box header and a 16-byte
++         * mfro. Each indexed track adds a 24-byte tfra header. Each
++         * entry has a time, a file offset and three one-byte numbers. */
++        if (!mov->mfra_size)
++            mov->mfra_size = 8 + 16;
++        if (track->nb_frag_info == 1)
++            mov->mfra_size += 24;
++        mov->mfra_size += 8 + 8 + 3;
+         info = &track->frag_info[track->nb_frag_info - 1];
+         info->offset   = avio_tell(pb);
+         info->size     = size;
+@@ -6305,7 +6315,10 @@
+
+     sz  = update_size(mfra_pb, 0);
+     ret = avio_get_dyn_buf(mfra_pb, &buf);
+-    avio_write(pb, buf, ret);
++    if (mfra_pb->error < 0)
++        sz = mfra_pb->error;
++    else
++        avio_write(pb, buf, ret);
+     ffio_free_dyn_buf(&mfra_pb);
+
+     return sz;
+@@ -6822,6 +6835,23 @@
      return 0;
  }
 
@@ -76,7 +108,7 @@ assign the track IDs even when a short audio stream has no packets left.
  static int mov_flush_fragment(AVFormatContext *s, int force)
  {
      MOVMuxContext *mov = s->priv_data;
-@@ -6832,6 +6850,9 @@
+@@ -6832,6 +6862,9 @@
 
      if (!(mov->flags & FF_MOV_FLAG_FRAGMENT))
          return 0;
@@ -86,7 +118,7 @@ assign the track IDs even when a short audio stream has no packets left.
 
      // Check if we have any tracks that require squashing.
      // In that case, we'll have to write the packet here.
-@@ -6867,6 +6888,13 @@
+@@ -6867,6 +6900,13 @@
 
      for (i = 0; i < mov->nb_tracks; i++) {
          MOVTrack *track = &mov->tracks[i];
@@ -100,7 +132,7 @@ assign the track IDs even when a short audio stream has no packets left.
          if (track->entry <= 1)
              continue;
          // Sample durations are calculated as the diff of dts values,
-@@ -6905,15 +6933,18 @@
+@@ -6905,15 +6945,18 @@
              return 0;
 
          moov_size = get_moov_size(s);
@@ -122,7 +154,7 @@ assign the track IDs even when a short audio stream has no packets left.
 
          if (mov->flags & FF_MOV_FLAG_DELAY_MOOV) {
              if (mov->flags & FF_MOV_FLAG_GLOBAL_SIDX)
-@@ -6972,7 +7003,7 @@
+@@ -6972,7 +7015,7 @@
          if (!track->entry)
              continue;
          if (track->mdat_buf)
@@ -131,7 +163,7 @@ assign the track IDs even when a short audio stream has no packets left.
          if (first_track < 0)
              first_track = i;
      }
-@@ -7001,7 +7032,9 @@
+@@ -7001,12 +7044,22 @@
          if (write_moof) {
              avio_write_marker(s->pb, AV_NOPTS_VALUE, AVIO_DATA_MARKER_FLUSH_POINT);
 
@@ -142,7 +174,20 @@ assign the track IDs even when a short audio stream has no packets left.
              mov->fragments++;
 
              if (track->cenc.aes_ctr)
-@@ -7017,8 +7050,25 @@
+                 ff_mov_cenc_flush(&track->cenc);
+
++            /* Keep the whole mdat header for the first direct write. AVIO
++             * would otherwise flush or split it before direct mode starts. */
++            if (s->pb->write_data_type && !s->pb->seekable &&
++                s->pb->buf_end - s->pb->buf_ptr <= 8) {
++                avio_flush(s->pb);
++                if (s->pb->error < 0)
++                    return mov_fail_fragment(s, s->pb->error);
++            }
+             avio_wb32(s->pb, mdat_size + 8);
+             ffio_wfourcc(s->pb, "mdat");
+             mdat_start = avio_tell(s->pb);
+@@ -7017,8 +7070,25 @@
              if (!track->mdat_buf)
                  continue;
              buf_size = avio_get_dyn_buf(track->mdat_buf, &buf);
@@ -170,7 +215,7 @@ assign the track IDs even when a short audio stream has no packets left.
          } else {
              if (!mov->mdat_buf)
                  continue;
-@@ -7125,6 +7175,33 @@
+@@ -7125,6 +7195,33 @@
      return 1;
  }
 
@@ -204,7 +249,7 @@ assign the track IDs even when a short audio stream has no packets left.
  int ff_mov_write_packet(AVFormatContext *s, AVPacket *pkt)
  {
      MOVMuxContext *mov = s->priv_data;
-@@ -7134,10 +7211,13 @@
+@@ -7134,10 +7231,13 @@
      AVProducerReferenceTime *prft;
      unsigned int samples_in_chunk = 0;
      int64_t duration;
@@ -219,7 +264,7 @@ assign the track IDs even when a short audio stream has no packets left.
      if (pkt->stream_index < s->nb_streams)
          trk = s->streams[pkt->stream_index]->priv_data;
      else // Timecode or chapter
-@@ -7166,9 +7246,11 @@
+@@ -7166,9 +7266,11 @@
 
              if (!trk->mdat_buf) {
                  if ((ret = avio_open_dyn_buf(&trk->mdat_buf)) < 0)
@@ -232,7 +277,7 @@ assign the track IDs even when a short audio stream has no packets left.
          } else {
              if (!mov->mdat_buf) {
                  if ((ret = avio_open_dyn_buf(&mov->mdat_buf)) < 0)
-@@ -7423,6 +7505,11 @@
+@@ -7423,6 +7525,11 @@
              if (ret) {
                  goto err;
              }
@@ -244,7 +289,7 @@ assign the track IDs even when a short audio stream has no packets left.
          } else {
              avio_write(pb, pkt->data, size);
          }
-@@ -7432,14 +7519,15 @@
+@@ -7432,14 +7539,15 @@
          unsigned new_capacity = trk->entry + MOV_INDEX_CLUSTER_SIZE;
          void *cluster = av_realloc_array(trk->cluster, new_capacity, sizeof(*trk->cluster));
          if (!cluster) {
@@ -262,7 +307,7 @@ assign the track IDs even when a short audio stream has no packets left.
      trk->cluster[trk->entry].stsd_index       = trk->last_stsd_index;
      trk->cluster[trk->entry].samples_in_chunk = samples_in_chunk;
      trk->cluster[trk->entry].chunkNum         = 0;
-@@ -7567,6 +7655,8 @@
+@@ -7567,6 +7675,8 @@
      else
          memset(&trk->cluster[trk->entry].prft, 0, sizeof(AVProducerReferenceTime));
 
@@ -271,7 +316,7 @@ assign the track IDs even when a short audio stream has no packets left.
      trk->entry++;
      trk->sample_count += samples_in_chunk;
      mov->mdat_size    += size;
-@@ -7778,8 +7868,8 @@
+@@ -7778,8 +7888,8 @@
      MOVTrack *trk;
 
      if (!pkt) {
@@ -282,7 +327,7 @@ assign the track IDs even when a short audio stream has no packets left.
      }
 
      if (s->streams[pkt->stream_index]->codecpar->codec_id == AV_CODEC_ID_TIMED_ID3) {
-@@ -8147,6 +8237,8 @@
+@@ -8147,6 +8257,8 @@
              ff_mov_close_hinting(track);
          else if (track->tag == MKTAG('t','m','c','d') && mov->nb_meta_tmcd)
              av_freep(&track->par);
@@ -291,7 +336,7 @@ assign the track IDs even when a short audio stream has no packets left.
          av_freep(&track->cluster);
          av_freep(&track->cluster_written);
          av_freep(&track->frag_info);
-@@ -9022,6 +9114,21 @@
+@@ -9022,6 +9134,21 @@
          }
      }
 
@@ -313,7 +358,7 @@ assign the track IDs even when a short audio stream has no packets left.
      if (!(mov->flags & FF_MOV_FLAG_DELAY_MOOV) ||
          (mov->flags & FF_MOV_FLAG_HYBRID_FRAGMENTED)) {
          if ((ret = mov_write_identification(pb, s)) < 0)
-@@ -9132,8 +9239,10 @@
+@@ -9132,8 +9259,10 @@
 
      if ((ret = ffio_open_null_buf(&moov_buf)) < 0)
          return ret;
@@ -325,7 +370,7 @@ assign the track IDs even when a short audio stream has no packets left.
      return ffio_close_null_buf(moov_buf);
  }
 
-@@ -9350,7 +9459,8 @@
+@@ -9350,7 +9479,8 @@
 
          res = 0;
      } else {
