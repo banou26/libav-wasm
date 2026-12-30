@@ -1412,10 +1412,13 @@ test.describe('a song', () => {
     expect(jumps.map(({ start }) => start)).toEqual([expect.closeTo(5.45, 1), expect.closeTo(7.85, 1)])
   })
 
-  test('that is converted is whole from the place of a jump on', async ({ page }) => {
+  test('converted from 8 kHz keeps the first complete sound after a jump', { tag: '@both' }, async ({ page }) => {
     await open(page)
-    const { jumps } = await song(page, 'voice.mp3', [3, 6, 9])
-    expect(jumps.map(({ beeps }) => beeps[0]?.[0])).toEqual([3, 6, 9])
+    const targets = seconds(1)
+    const { jumps } = await song(page, 'voice.mp3', targets)
+    expect(jumps.map(jump => heard(jump)[0])).toEqual(targets)
+    // One 1024-sample frame of lead-in plus one of AAC encoder delay.
+    expect(jumps.map(jump => jump.start)).toEqual(targets.map(target => expect.closeTo(target - 0.256, 3)))
   })
 
   // from which a player guesses how long a film is that does not say so
@@ -1651,6 +1654,29 @@ test.describe('a worker that fails', () => {
     const missing = expect.stringContaining('/missing.js')
     expect(errors).toEqual([missing, missing, broken, broken, expect.stringContaining('wasm')])
     await expect.poll(() => page.workers().length).toBe(0)
+  })
+
+  test('closes the input port when Wasm construction rejects', async ({ page }) => {
+    await open(page)
+    const closed = await page.evaluate(async () => {
+      const original = window.MessageChannel
+      let input, stopped = false
+      window.MessageChannel = class extends original {
+        constructor() {
+          super()
+          if (input) return
+          input = this.port1
+          const close = input.close.bind(input)
+          input.close = () => { stopped = true; close() }
+        }
+      }
+      try {
+        const error = await window.harness.failure(window.harness.software('h264-aac.mkv', { publicPath: '/missing/' }))
+        return { error, stopped }
+      } finally { window.MessageChannel = original }
+    })
+    expect(closed.error).toContain('wasm')
+    expect(closed.stopped).toBe(true)
   })
 
   test('later is the error of the calls that wait for it', async ({ page }) => {

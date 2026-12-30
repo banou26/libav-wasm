@@ -6,10 +6,9 @@ a packet which holds only headers or messages. Where the parser finds no picture
 
 --- a/libavformat/demux.c
 +++ b/libavformat/demux.c
-@@ -1146,6 +1146,23 @@ static void compute_pkt_fields(AVFormatContext *s, AVStream *st,
-         pkt->flags |= AV_PKT_FLAG_KEY;
+@@ -1199,4 +1199,21 @@
  }
- 
+
 +/** Puts the message that a decoder can begin here in front of a picture. */
 +static int add_recovery_point(AVPacket *pkt, const AVCodecParameters *par)
 +{
@@ -29,18 +28,15 @@ a packet which holds only headers or messages. Where the parser finds no picture
 +
  /**
   * Parse a packet, add all split parts to parse_queue.
-  *
-@@ -1246,6 +1263,13 @@ static int parse_packet(AVFormatContext *s, AVPacket *pkt,
+@@ -1330,4 +1347,11 @@
          if (sti->parser->key_frame == -1 && sti->parser->pict_type ==AV_PICTURE_TYPE_NONE && (pkt->flags&AV_PKT_FLAG_KEY))
              out_pkt->flags |= AV_PKT_FLAG_KEY;
- 
++
 +        if (sti->parser->key_frame == 0 && sti->parser->pict_type == AV_PICTURE_TYPE_I && pkt->flags & AV_PKT_FLAG_KEY
 +            && (sti->parser->picture_structure || out_pkt->size > 100)) {
 +            out_pkt->flags |= AV_PKT_FLAG_KEY;
 +            if (st->codecpar->codec_id == AV_CODEC_ID_H264 && (ret = add_recovery_point(out_pkt, st->codecpar)) < 0)
 +                goto fail;
 +        }
-+
+
          compute_pkt_fields(s, st, sti->parser, out_pkt, next_dts, next_pts);
- 
-         ret = avpriv_packet_list_put(&si->parse_queue,

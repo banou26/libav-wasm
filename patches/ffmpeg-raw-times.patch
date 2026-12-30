@@ -5,7 +5,7 @@ case. Still the case in FFmpeg 9.1.
 
 --- a/libavformat/demux.c
 +++ b/libavformat/demux.c
-@@ -692,14 +692,14 @@
+@@ -728,14 +728,14 @@
      *pden = 0;
      switch (st->codecpar->codec_type) {
      case AVMEDIA_TYPE_VIDEO:
@@ -26,7 +26,7 @@ case. Still the case in FFmpeg 9.1.
          } else if (st->time_base.num * 1000LL > st->time_base.den) {
              *pnum = st->time_base.num;
              *pden = st->time_base.den;
-@@ -1129,6 +1129,11 @@
+@@ -1176,6 +1176,11 @@
  
          if (has_decode_delay_been_guessed(st))
              pkt->dts = select_from_pts_buffer(st, sti->pts_buffer, pkt->dts);

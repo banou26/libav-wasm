@@ -4,7 +4,7 @@ Remuxes a video file into fragmented MP4 in the browser, a fragment at a time, f
 you supply. Nothing is downloaded up front and nothing is written to disk, so it plays a file over HTTP
 range requests, out of a torrent, or out of anything else that can answer for a byte range.
 
-ffmpeg 7.1 compiled to wasm with emscripten. [src/test.ts](./src/test.ts) is a working player.
+The library uses FFmpeg 9.1 compiled to WebAssembly with Emscripten. [src/test.ts](./src/test.ts) is a working player.
 
 ## What it accepts
 
@@ -156,9 +156,11 @@ scan, and for songs. `init()`, `read()`, `seek()` and the subtitle events work a
   track `init()` rejects.
 - For a file without a picture `videoInfo` is undefined, and `indexes` and `videoExtradata` are empty. A cover counts as
   no picture. `info.input.duration` is the length, 0 when the file does not say it (raw TrueHD, Shorten).
-- `seek()` goes to a keyframe of the video, and without a picture by the sound: what is converted begins 0.05 s before the
-  place, and what passes through where the file can be entered, up to a few seconds before. In a format without an index
-  (raw AAC, MP3, AC-3 and DTS, WavPack) FFmpeg reads the file up to a place that it has not been to.
+- `seek()` uses a video keyframe when one is available. For audio-only files, converted sound starts
+  with up to 50 ms or one AAC frame of lead-in, whichever is longer. Packet timestamps also include
+  encoder delay. At 8 kHz the two together can put the first packet 256 ms before the target.
+  Copied audio starts where the file can be entered, up to a few seconds earlier. For formats without
+  an index (raw AAC, MP3, AC-3 and DTS, WavPack), FFmpeg reads forward to a new position.
 - Fragments cover one second for the first 12 seconds after the start or a seek, then ten.
 - The whole file is still read.
 
@@ -202,12 +204,14 @@ and `flags`: `default`, `forced`, `original`, `commentary`, `description` and `h
 
 ## Building
 
-`npm run build` compiles `src/main.cpp` in Docker (emsdk plus ffmpeg, cached after the first run), bundles
-the library and the worker, and emits types. Only the last step re-runs when you touch C++, so the loop is
-about 25 seconds.
+`npm run build` builds FFmpeg in Docker, links `src/main.cpp`, bundles the library and worker, and emits
+types. Docker caches FFmpeg between C++ edits. Changes in [patches/](./patches) rebuild it on the next run.
+The build targets `wasm32` with `-msimd128` so FFmpeg can use its WebAssembly HEVC routines.
 
-ffmpeg is built with every patch in [patches/](./patches) applied, each saying at its head what it changes and
-why. Adding or editing one rebuilds ffmpeg on the next `npm run build`, which took 99 seconds here.
+The H.264 and HEVC probes read picture headers without reconstructing pixels. Playback and previews
+open their own decoders. When remuxing, the MP4 writer holds large unchanged video packets by reference
+until the fragment closes. It then copies the media into a transferable buffer owned by the caller.
+Input ranges and returned fragments or video planes travel over a per-session message port.
 
 ### Two builds, one source
 
@@ -224,6 +228,9 @@ The Chrome-only suite would exercise JSPI and nothing else, so `tests/no-jspi-wo
 constructor before the worker evaluates, and the tests tagged `@both` run a second time on the fallback.
 
 ## Tests
+
+`docker compose run --build --rm libav-wasm make check-muxer` runs the Wasm muxer checks for
+truncated video units and output failures between retained packets.
 
 `npm test` runs a browser suite against fixtures it synthesizes with ffmpeg (and mkvmerge, for the files with
 two chapter editions) on first run. Nothing is committed and nothing is anyone's content, so there is no
@@ -256,7 +263,20 @@ node scripts/benchmark.mjs --baseline ../reference/build --asyncify
 
 Omit `--baseline` to measure just the current build. The runner checks the Wasm file Chrome actually requests
 and compares output hashes in a separate warmup pass. It alternates the order of the builds, then reports
-median milliseconds over five runs. Set `--runs 9` for more samples.
+median milliseconds over five runs. Set `--runs 9` for more samples or `--buffer-size 4096` to stress short reads.
+
+By default a hash difference stops the comparison. Across FFmpeg versions, MP4 headers, timestamp rounding
+and encoded AAC can change. With `--baseline`, use `--compare-versions` to report `headerMatches` and
+`mediaMatches` separately and still measure both builds. A different work count still stops the run.
+Use the packet and decoded-frame tests to check playback when the bytes differ.
+
+For fragmented MP4, 8-bit HEVC, RGB screen recordings and large packets, generate the extended set
+(about 275 MB more) and select the cases to measure.
+
+```sh
+node scripts/benchmark-fixtures.mjs --extended
+node scripts/benchmark.mjs seek:bench/fragmented.mp4 video:bench/hevc8.mkv video:bench/rgb.mkv remux:bench/big.mkv
+```
 
 - `init` measures the call to `init()` after worker startup. `work` measures the subsequent operations.
 - `reads` and `bytes` count requests to the in-memory source, including initialization. This includes the

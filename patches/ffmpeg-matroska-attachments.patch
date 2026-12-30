@@ -4,7 +4,7 @@ where they are now, and `attachments_pos` in the metadata of the file says where
 
 --- a/libavformat/matroskadec.c
 +++ b/libavformat/matroskadec.c
-@@ -1263,7 +1263,20 @@
+@@ -1255,7 +1255,20 @@
  
      return elem;
  }
@@ -25,7 +25,7 @@ where they are now, and `attachments_pos` in the metadata of the file says where
  static int ebml_parse(MatroskaDemuxContext *matroska,
                        EbmlSyntax *syntax, void *data)
  {
-@@ -1476,7 +1489,11 @@
+@@ -1475,7 +1488,11 @@
          }
  
          if (!data && length != EBML_UNKNOWN_LENGTH)
@@ -37,7 +37,7 @@ where they are now, and `attachments_pos` in the metadata of the file says where
      }
  
      switch (syntax->type) {
-@@ -1998,6 +2015,10 @@
+@@ -1984,6 +2001,10 @@
          // defer cues parsing until we actually need cue data.
          if (id == MATROSKA_ID_CUES)
              continue;

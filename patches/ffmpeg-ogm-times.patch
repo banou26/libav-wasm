@@ -5,7 +5,7 @@ decoded and no other, as in an AVI. Still the case in FFmpeg 9.1.
 
 --- a/libavformat/oggdec.c
 +++ b/libavformat/oggdec.c
-@@ -845,6 +845,11 @@
+@@ -860,6 +860,11 @@
  
      // pflags might not be set until after this
      pts = ogg_calc_pts(s, idx, &dts);

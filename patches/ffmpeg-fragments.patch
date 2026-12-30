@@ -11,7 +11,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
 
 --- a/libavformat/isom.h
 +++ b/libavformat/isom.h
-@@ -145,6 +145,7 @@
+@@ -158,6 +158,7 @@
  
  typedef struct MOVFragmentIndexItem {
      int64_t moof_offset;
@@ -19,7 +19,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
      int headers_read;
      int current;
      int nb_stream_info;
-@@ -324,6 +325,10 @@
+@@ -360,6 +361,10 @@
      int ignore_chapters;
      int seek_individually;
      int64_t next_root_atom; ///< offset of the next root atom
@@ -32,7 +32,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
      int *bitrates;          ///< bitrates read before streams creation
 --- a/libavformat/mov.c
 +++ b/libavformat/mov.c
-@@ -1731,6 +1731,7 @@
+@@ -1936,6 +1936,7 @@
  
      item = &c->frag_index.item[index];
      item->headers_read = 0;
@@ -40,7 +40,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
      item->current = 0;
      item->nb_stream_info = c->fc->nb_streams;
      item->moof_offset = offset;
-@@ -1757,6 +1758,11 @@
+@@ -1962,6 +1963,11 @@
  
  static int mov_read_moof(MOVContext *c, AVIOContext *pb, MOVAtom atom)
  {
@@ -52,7 +52,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
      // Set by mov_read_tfhd(). mov_read_trun() will reject files missing tfhd.
      c->fragment.found_tfhd = 0;
  
-@@ -1778,7 +1784,42 @@
+@@ -1983,7 +1989,42 @@
      c->fragment.moof_offset = c->fragment.implicit_offset = avio_tell(pb) - 8;
      av_log(c->fc, AV_LOG_TRACE, "moof offset %"PRIx64"\n", c->fragment.moof_offset);
      c->frag_index.current = update_frag_index(c, c->fragment.moof_offset);
@@ -96,7 +96,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
  }
  
  static void mov_metadata_creation_time(MOVContext *c, AVIOContext *pb, AVDictionary **metadata, int version)
-@@ -5845,6 +5886,10 @@
+@@ -6485,6 +6526,10 @@
          if (prev_dts >= dts)
              index_entry_flags |= AVINDEX_DISCARD_FRAME;
  
@@ -107,18 +107,16 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
          sti->index_entries[index_entry_pos].pos   = offset;
          sti->index_entries[index_entry_pos].timestamp = dts;
          sti->index_entries[index_entry_pos].size  = sample_size;
-@@ -5859,10 +5904,6 @@
+@@ -6500,8 +6545,6 @@
                  "size %u, distance %d, keyframe %d\n", st->index,
                  index_entry_pos, offset, dts, sample_size, distance, keyframe);
          distance++;
 -        if (av_sat_add64(dts, sample_duration) != dts + (uint64_t)sample_duration)
 -            return AVERROR_INVALIDDATA;
--        if (!sample_size)
--            return AVERROR_INVALIDDATA;
          dts += sample_duration;
          offset += sample_size;
          sc->data_size += sample_size;
-@@ -6018,6 +6059,10 @@
+@@ -6657,6 +6700,10 @@
          pts += duration;
      }
  
@@ -129,15 +127,14 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
      st->duration = sc->track_end = pts;
  
      sc->has_sidx = 1;
-@@ -9267,10 +9312,12 @@
+@@ -10539,10 +10586,12 @@
                  return err;
              }
              if (c->found_moov && c->found_mdat && a.size <= INT64_MAX - start_pos &&
 -                ((!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete) ||
--                 start_pos + a.size == avio_size(pb))) {
--                if (!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete)
 +                ((!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete || c->find_fragments) ||
-+                 start_pos + a.size == avio_size(pb))) {
+                  start_pos + a.size == avio_size(pb))) {
+-                if (!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete)
 +                if (!(pb->seekable & AVIO_SEEKABLE_NORMAL) || c->fc->flags & AVFMT_FLAG_IGNIDX || c->frag_index.complete || c->find_fragments)
                      c->next_root_atom = start_pos + a.size;
 +                if (c->frag_index.current >= 0 && c->frag_index.current < c->frag_index.nb_items)
@@ -145,8 +142,8 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
                  c->atom_depth --;
                  return 0;
              }
-@@ -10079,6 +10126,8 @@
-     return NULL;
+@@ -12373,6 +12422,8 @@
+     }
  }
  
 +static int mov_read_last_fragments(AVFormatContext *s);
@@ -154,9 +151,9 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
  static int mov_read_header(AVFormatContext *s)
  {
      MOVContext *mov = s->priv_data;
-@@ -10248,6 +10297,10 @@
-         stg->params.lcevc->lcevc_index = stg->nb_streams - 1;
-     }
+@@ -12448,6 +12499,10 @@
+     if (err < 0)
+         return err;
  
 +    if (mov->next_root_atom && !mov->frag_index.complete && pb->seekable & AVIO_SEEKABLE_NORMAL && mov->find_fragments)
 +        if ((err = mov_read_last_fragments(s)) < 0)
@@ -165,8 +162,8 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
      for (i = 0; i < s->nb_streams; i++) {
          AVStream *st = s->streams[i];
          FFStream *const sti = ffstream(st);
-@@ -10368,10 +10421,6 @@
-     }
+@@ -12601,10 +12656,6 @@
+
      ff_configure_buffers_for_index(s, AV_TIME_BASE);
  
 -    for (i = 0; i < mov->frag_index.nb_items; i++)
@@ -176,18 +173,18 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
      return 0;
  }
  
-@@ -10428,10 +10477,6 @@
+@@ -12661,10 +12712,6 @@
  
      if (index >= 0 && index < mov->frag_index.nb_items)
          target = mov->frag_index.item[index].moof_offset;
--    if (avio_seek(s->pb, target, SEEK_SET) != target) {
+-    if (target >= 0 && avio_seek(s->pb, target, SEEK_SET) != target) {
 -        av_log(mov->fc, AV_LOG_ERROR, "root atom offset 0x%"PRIx64": partial file\n", target);
 -        return AVERROR_INVALIDDATA;
 -    }
  
      mov->next_root_atom = 0;
-     if (index < 0 || index >= mov->frag_index.nb_items)
-@@ -10440,23 +10485,231 @@
+     if ((index < 0 && target >= 0) || index >= mov->frag_index.nb_items)
+@@ -12673,24 +12720,244 @@
          mov->frag_index.item[index].moof_offset == target) {
          if (index + 1 < mov->frag_index.nb_items)
              mov->next_root_atom = mov->frag_index.item[index + 1].moof_offset;
@@ -205,12 +202,13 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
  
 +    mov->frag_index.current = -1;
      mov->found_mdat = 0;
+     mov->pssh_side_data = NULL;
  
 -    ret = mov_read_default(mov, s->pb, (MOVAtom){ AV_RL32("root"), INT64_MAX });
 -    if (ret < 0)
-+    if (target == avio_size(s->pb)) {
++    if (target >= 0 && target == avio_size(s->pb)) {
 +        ret = AVERROR_EOF;
-+    } else if (avio_seek(s->pb, target, SEEK_SET) == target) {
++    } else if (target < 0 || avio_seek(s->pb, target, SEEK_SET) == target) {
 +        ret = mov_read_default(mov, s->pb, (MOVAtom){ AV_RL32("root"), INT64_MAX });
 +        if (ret >= 0 && (avio_feof(s->pb) || !mov->found_mdat))
 +            ret = s->pb->error ? s->pb->error : AVERROR_EOF;
@@ -219,7 +217,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
 +        ret = AVERROR_INVALIDDATA;
 +    }
 +    if (ret < 0) {
-+        mov->next_root_atom = target;
++        mov->next_root_atom = FFMAX(target, 0);
          return ret;
 -    if (avio_feof(s->pb))
 -        return AVERROR_EOF;
@@ -245,8 +243,20 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
 +    pb->buffer_size = FFMIN(size, 1 << 20);
 +    if (from < to && avio_seek(pb, from, SEEK_SET) == from)
 +        for (int64_t at = from - 15; at < to && found < 0 && !avio_feof(pb); at++) {
-+            type = type << 8 | next >> 56;
-+            next = next << 8 | avio_r8(pb);
++            /* A match ends in 'd'. Skip to the first possible end, keeping the last
++             * twelve bytes for a signature split across any number of short reads. */
++            const int available = FFMIN(pb->buf_end - pb->buf_ptr, to - at);
++            const uint8_t *end = available >= 12 ? memchr(pb->buf_ptr, 'd', available) : NULL;
++            const int count = end ? end - pb->buf_ptr + 1 : available;
++            if (count >= 12) {
++                pb->buf_ptr += count;
++                at += count - 1;
++                type = AV_RB32(pb->buf_ptr - 12);
++                next = AV_RB64(pb->buf_ptr - 8);
++            } else {
++                type = type << 8 | next >> 56;
++                next = next << 8 | avio_r8(pb);
++            }
 +            if (at >= from && type == MKBETAG('m','o','o','f') && next == (16ULL << 32 | MKBETAG('m','f','h','d')))
 +                found = at;
 +        }
@@ -309,7 +319,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
 +static int mov_read_fragments_before(AVFormatContext *s, int64_t to, int64_t most)
 +{
 +    MOVContext *mov = s->priv_data;
-+    const MOVFragmentIndex *all = &mov->frag_index;
++    MOVFragmentIndex *all = &mov->frag_index;
 +    const int next = search_frag_moof_offset(all, to);
 +    const int64_t end = mov_fragments_end(all, next);
 +    int64_t from, size = next < all->nb_items ? FFMAX(1 << 18, (all->item[next].end_offset - all->item[next].moof_offset) / 8 * 9) : 1 << 20;
@@ -426,7 +436,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
  static int mov_change_extradata(AVStream *st, AVPacket *pkt)
  {
      MOVStreamContext *sc = st->priv_data;
-@@ -10574,7 +10827,10 @@
+@@ -12918,7 +13185,10 @@
      if (!sample || (mov->next_root_atom && sample->pos > mov->next_root_atom)) {
          if (!mov->next_root_atom)
              return AVERROR_EOF;
@@ -438,7 +448,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
              return ret;
          goto retry;
      }
-@@ -10693,7 +10949,7 @@
+@@ -13055,7 +13325,7 @@
      int index;
  
      if (!mov->frag_index.complete)
@@ -447,15 +457,15 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
  
      index = search_frag_timestamp(s, &mov->frag_index, st, timestamp);
      if (index < 0)
-@@ -10751,6 +11007,7 @@
+@@ -13114,6 +13384,7 @@
  
  static int mov_seek_stream(AVFormatContext *s, AVStream *st, int64_t timestamp, int flags)
  {
 +    const MOVContext *mov = s->priv_data;
      MOVStreamContext *sc = st->priv_data;
      FFStream *const sti = ffstream(st);
-     int sample, time_sample, ret, next_ts, requested_sample;
-@@ -10758,7 +11015,11 @@
+     int sample, time_sample, ret, requested_sample;
+@@ -13122,7 +13393,11 @@
  
      // Here we consider timestamp to be PTS, hence try to offset it so that we
      // can search over the DTS timeline.
@@ -463,13 +473,13 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
 +    timestamp -= sc->dts_shift;
 +    if (!mov->frag_index.nb_items)
 +        timestamp -= sc->min_corrected_pts;
-+    else if (sc->ctts_count) /* in fragments the other is what an edit list cuts from the start, or 0 without one */
-+        timestamp -= sc->ctts_data[0].duration;
++    else if (sc->ctts_count && sc->tts_count) /* in fragments the other is what an edit list cuts from the start, or 0 without one */
++        timestamp -= sc->tts_data[0].offset;
  
      ret = mov_seek_fragment(s, st, timestamp);
      if (ret < 0)
-@@ -10839,7 +11100,7 @@
-     return FFMAX(sc->start_pad - off, 0);
+@@ -13203,7 +13478,7 @@
+     return FFMAX(st->codecpar->initial_padding - off, 0);
  }
  
 -static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_time, int flags)
@@ -477,7 +487,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
  {
      MOVContext *mc = s->priv_data;
      AVStream *st;
-@@ -10855,6 +11116,7 @@
+@@ -13219,6 +13494,7 @@
      sample = mov_seek_stream(s, st, sample_time, flags);
      if (sample < 0)
          return sample;
@@ -485,7 +495,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
  
      if (mc->seek_individually) {
          /* adjust seek timestamp to found sample timestamp */
-@@ -10871,8 +11133,14 @@
+@@ -13235,8 +13511,14 @@
  
              timestamp = av_rescale_q(seek_timestamp, s->streams[stream_index]->time_base, st->time_base);
              sample = mov_seek_stream(s, st, timestamp, flags);
@@ -502,7 +512,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
          }
      } else {
          for (i = 0; i < s->nb_streams; i++) {
-@@ -10895,6 +11163,26 @@
+@@ -13259,6 +13541,26 @@
      return 0;
  }
  
@@ -529,7 +539,7 @@ A film ended for good at a damaged fragment, and goes on with the next one now.
  #define OFFSET(x) offsetof(MOVContext, x)
  #define FLAGS AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
  static const AVOption mov_options[] = {
-@@ -10946,6 +11234,7 @@
+@@ -13311,6 +13613,7 @@
          {.i64 = 0}, 0, 1, FLAGS },
      { "max_stts_delta", "treat offsets above this value as invalid", OFFSET(max_stts_delta), AV_OPT_TYPE_INT, {.i64 = UINT_MAX-48000*10 }, 0, UINT_MAX, .flags = AV_OPT_FLAG_DECODING_PARAM },
      { "interleaved_read", "Interleave packets from multiple tracks at demuxer level", OFFSET(interleaved_read), AV_OPT_TYPE_BOOL, {.i64 = 1 }, 0, 1, .flags = AV_OPT_FLAG_DECODING_PARAM },

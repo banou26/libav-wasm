@@ -1,0 +1,132 @@
+FFmpeg's Wasm routines cover HEVC transforms and eight-bit sample adaptive offset
+filtering. Extend the filters to Main 10 with an eight-pixel lookup of signed offsets,
+keeping the C tails. On eight-bit video, expand and combine integer-position motion
+predictions in eight lanes. The largest signed 16-bit sum clips to 255 after shifting.
+
+--- a/libavcodec/h26x/h2656_sao_template.c
++++ b/libavcodec/h26x/h2656_sao_template.c
+@@ -22,4 +22,19 @@
+  */
+
++#if defined(__wasm_simd128__) && BIT_DEPTH == 10
++#include <wasm_simd128.h>
++
++static inline v128_t sao_add_10(v128_t pixels, v128_t offsets, v128_t index)
++{
++    /* Map each index i to byte selectors (2*i, 2*i+1) for a signed 16-bit offset.
++     * Swizzle returns zero outside the table. Ten-bit samples plus offsets fit in int16_t. */
++    v128_t bytes = wasm_i16x8_mul(index, wasm_i16x8_splat(0x0202));
++    bytes = wasm_v128_or(bytes, wasm_i16x8_splat(0x0100));
++    pixels = wasm_i16x8_add(pixels, wasm_i8x16_swizzle(offsets, bytes));
++    pixels = wasm_i16x8_max(pixels, wasm_i16x8_splat(0));
++    return wasm_i16x8_min(pixels, wasm_i16x8_splat(1023));
++}
++#endif
++
+ static void FUNC(sao_band_filter)(uint8_t *_dst, const uint8_t *_src,
+                                   ptrdiff_t stride_dst, ptrdiff_t stride_src,
+@@ -32,4 +47,8 @@
+     int k, y, x;
+     int shift  = BIT_DEPTH - 5;
++#if defined(__wasm_simd128__) && BIT_DEPTH == 10
++    const v128_t offsets = wasm_v128_load64_zero(sao_offset_val + 1);
++    const v128_t first   = wasm_i16x8_splat(sao_left_class);
++#endif
+
+     stride_dst /= sizeof(pixel);
+@@ -39,5 +58,14 @@
+         offset_table[(k + sao_left_class) & 31] = sao_offset_val[k + 1];
+     for (y = 0; y < height; y++) {
+-        for (x = 0; x < width; x++)
++        x = 0;
++#if defined(__wasm_simd128__) && BIT_DEPTH == 10
++        for (; x + 8 <= width; x += 8) {
++            v128_t p = wasm_v128_load(src + x);
++            v128_t index = wasm_i16x8_sub(wasm_u16x8_shr(p, shift), first);
++            index = wasm_v128_and(index, wasm_i16x8_splat(31));
++            wasm_v128_store(dst + x, sao_add_10(p, offsets, index));
++        }
++#endif
++        for (; x < width; x++)
+             dst[x] = av_clip_pixel(src[x] + offset_table[(src[x] >> shift) & 31]);
+         dst += stride_dst;
+@@ -63,4 +91,9 @@
+     int x, y;
+     ptrdiff_t stride_src = (2*MAX_PB_SIZE + AV_INPUT_BUFFER_PADDING_SIZE) / sizeof(pixel);
++#if defined(__wasm_simd128__) && BIT_DEPTH == 10
++    /* Put the five offsets in edge_idx order once per block. */
++    const v128_t offsets = wasm_i16x8_make(sao_offset_val[1], sao_offset_val[2], sao_offset_val[0],
++                                         sao_offset_val[3], sao_offset_val[4], 0, 0, 0);
++#endif
+     stride_dst /= sizeof(pixel);
+
+@@ -68,5 +101,18 @@
+     b_stride = pos[eo][1][0] + pos[eo][1][1] * stride_src;
+     for (y = 0; y < height; y++) {
+-        for (x = 0; x < width; x++) {
++        x = 0;
++#if defined(__wasm_simd128__) && BIT_DEPTH == 10
++        for (; x + 8 <= width; x += 8) {
++            v128_t p = wasm_v128_load(src + x);
++            v128_t a = wasm_v128_load(src + x + a_stride);
++            v128_t b = wasm_v128_load(src + x + b_stride);
++            /* True lanes are -1, so reversing the subtraction reproduces CMP. */
++            v128_t da = wasm_i16x8_sub(wasm_u16x8_lt(p, a), wasm_u16x8_gt(p, a));
++            v128_t db = wasm_i16x8_sub(wasm_u16x8_lt(p, b), wasm_u16x8_gt(p, b));
++            v128_t index = wasm_i16x8_add(wasm_i16x8_add(da, db), wasm_i16x8_splat(2));
++            wasm_v128_store(dst + x, sao_add_10(p, offsets, index));
++        }
++#endif
++        for (; x < width; x++) {
+             int diff0 = CMP(src[x], src[x + a_stride]);
+             int diff1 = CMP(src[x], src[x + b_stride]);
+--- a/libavcodec/h26x/h2656_inter_template.c
++++ b/libavcodec/h26x/h2656_inter_template.c
+@@ -22,4 +22,14 @@
+  */
+
++#if defined(__wasm_simd128__) && BIT_DEPTH == 8
++#include <wasm_simd128.h>
++
++static inline v128_t FUNC(predict_pixels)(const pixel *src)
++{
++    v128_t p = wasm_u16x8_load8x8(src);
++    return wasm_i16x8_shl(p, 14 - BIT_DEPTH);
++}
++#endif
++
+ #define CHROMA_EXTRA_BEFORE     1
+ #define CHROMA_EXTRA            3
+@@ -35,5 +45,10 @@
+
+     for (int y = 0; y < height; y++) {
+-        for (int x = 0; x < width; x++)
++        int x = 0;
++#if defined(__wasm_simd128__) && BIT_DEPTH == 8
++        for (; x + 8 <= width; x += 8)
++            wasm_v128_store(dst + x, FUNC(predict_pixels)(src + x));
++#endif
++        for (; x < width; x++)
+             dst[x] = src[x] << (14 - BIT_DEPTH);
+         src += src_stride;
+--- a/libavcodec/hevc/dsp_template.c
++++ b/libavcodec/hevc/dsp_template.c
+@@ -384,5 +384,17 @@
+
+     for (y = 0; y < height; y++) {
+-        for (x = 0; x < width; x++)
++        x = 0;
++#if defined(__wasm_simd128__) && BIT_DEPTH == 8
++        /* Saturating at INT16_MAX before the shift clips to the largest legal
++         * sample. The first prediction and rounding offset are nonnegative. */
++        for (; x + 8 <= width; x += 8) {
++            v128_t p = FUNC(predict_pixels)(src + x);
++            p = wasm_i16x8_add(p, wasm_i16x8_splat(offset));
++            p = wasm_i16x8_add_sat(p, wasm_v128_load(src2 + x));
++            p = wasm_i16x8_shr(p, shift);
++            wasm_v128_store64_lane(dst + x, wasm_u8x16_narrow_i16x8(p, p), 0);
++        }
++#endif
++        for (; x < width; x++)
+             dst[x] = av_clip_pixel(((src[x] << (14 - BIT_DEPTH)) + src2[x] + offset) >> shift);
+         src  += srcstride;

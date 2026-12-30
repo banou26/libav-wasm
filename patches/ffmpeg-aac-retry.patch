@@ -1,0 +1,299 @@
+FFmpeg 9.1 can retry an oversized AAC frame forever after silence. A seek in a TTA song
+and the first sound after a gap in MP3 both stalled. Keep the NMR encoder's scalefactors
+within reach of one another and bound the retries, including for the other encoders.
+
+Upstream FFmpeg, combined without changing the resulting source (LGPL 2.1 or later).
+Drop when upgrading past these commits.
+https://github.com/FFmpeg/FFmpeg/commit/8876f61947bf922e6e30c1c2df83fd7f55759b9a
+https://github.com/FFmpeg/FFmpeg/commit/1003be3c6dc0de5e6703aed968943ec08a1fae0a
+https://github.com/FFmpeg/FFmpeg/commit/72844226eb8c7fc76bc71ce81f8343d09332f1a1
+
+--- a/libavcodec/aaccoder_nmr.h
++++ b/libavcodec/aaccoder_nmr.h
+@@ -289,6 +289,63 @@
+         sce->zeroes[i]    = 1;
+         sce->band_type[i] = 0;
+     }
++}
++
++/* Zero coded band b, subwindow flags included (the group flag is re-derived
++ * by ANDing). */
++static void nmr_drop_band(NMRSlot *t, int b)
++{
++    for (int w2 = 0; w2 < t->sce->ics.group_len[t->bw[b]]; w2++)
++        t->sce->zeroes[(t->bw[b] + w2)*16 + t->bg[b]] = 1;
++}
++
++/* Keep the coding sequence act[] scalefactor-chain legal on grid `step`.
++ * A band's candidates only reach up to where it quantizes to zero, so two
++ * neighbours more than SCALE_MAX_DIFF apart leave the trellis without any
++ * legal path: every later state stays FLT_MAX and the backtrack returns the
++ * finest candidates, an oversized frame. Walk the chain tracking the
++ * scalefactor range still reachable from its start, and drop the quieter
++ * band of a pair that cannot connect: within reach it would quantize to
++ * zero anyway. A no-op on a legal chain. */
++static void nmr_chain_repair(NMRSlot *t, int step)
++{
++    int rlo[128], rhi[128], n = 0;
++
++    for (int k = 0; k < t->nact; k++) {
++        const int b = t->act[k];
++        const int lo = t->blo[b], hi = lo + (t->bnc[b] - 1)*step;
++        int clo = lo, chi = hi, keep = 1;
++        while (n) {
++            const int p = t->act[n - 1];
++            clo = FFMAX(lo, rlo[n - 1] - SCALE_MAX_DIFF);
++            chi = FFMIN(hi, rhi[n - 1] + SCALE_MAX_DIFF);
++            clo = lo + (clo - lo + step - 1) / step * step;
++            if (clo <= chi) {
++                chi = lo + (chi - lo) / step * step;
++                break;
++            }
++            if (t->maxvals[t->bidx[p]] > t->maxvals[t->bidx[b]]) {
++                keep = 0;
++                break;
++            }
++            nmr_drop_band(t, p);
++            n--;
++        }
++        if (!keep) {
++            nmr_drop_band(t, b);
++            continue;
++        }
++        if (!n) {
++            clo = lo;
++            chi = hi;
++        }
++        /* n <= k: compacting in place never overwrites an unread entry */
++        t->act[n] = b;
++        rlo[n]    = clo;
++        rhi[n]    = chi;
++        n++;
++    }
++    t->nact = n;
+ }
+
+ /* Per-channel setup into slot t: short-block threshold shaping, the
+@@ -546,6 +603,9 @@
+         t->is_pns[b] = 0;
+     }
+     t->nact = nbnd;
++    /* the fine pass refines around the coarse solve, so a chain legal on
++     * the coarse grid stays legal there */
++    nmr_chain_repair(t, cstep);
+     return nbnd;
+ }
+
+@@ -1100,19 +1160,17 @@
+                 int dropped = 0;
+                 for (int k = 0; k < nsl; k++) {
+                     NMRSlot *t = sl[k];
+-                    SingleChannelElement *sce = t->sce;
+-                    int hi = 1, b, w0, g;
++                    int hi = 1;
+                     if (t->nact <= 1)
+                         continue;
+                     for (int b_ = 2; b_ < t->nact; b_++)
+                         if (t->bg[t->act[b_]] >= t->bg[t->act[hi]])
+                             hi = b_;
+-                    b  = t->act[hi];
+-                    w0 = t->bw[b]; g = t->bg[b];
+-                    for (int w2 = 0; w2 < sce->ics.group_len[w0]; w2++)
+-                        sce->zeroes[(w0+w2)*16+g] = 1;
++                    nmr_drop_band(t, t->act[hi]);
+                     memmove(&t->act[hi], &t->act[hi + 1], (t->nact - hi - 1) * sizeof(t->act[0]));
+                     t->nact--;
++                    /* the dropped band may have bridged its neighbours */
++                    nmr_chain_repair(t, NMR_STEP);
+                     dropped = 1;
+                 }
+                 if (!dropped)
+@@ -1316,6 +1374,8 @@
+                     if (!t->is_pns[t->act[b_]])
+                         t->act[n++] = t->act[b_];
+                 t->nact = n;
++                /* noise bands leave the scalefactor chain */
++                nmr_chain_repair(t, NMR_STEP);
+             }
+             pns_total += pns_count;
+         }
+--- a/libavcodec/aacenc.c
++++ b/libavcodec/aacenc.c
+@@ -1291,9 +1291,8 @@
+     ChannelElement *cpe;
+     SingleChannelElement *sce;
+     IndividualChannelStream *ics;
+-    int i, its, ch, w, chans, tag, start_ch, ret, frame_bits;
++    int i, its, ch, w, chans, tag, start_ch, ret, frame_bits, cutoff;
+     int target_bits, rate_bits, too_many_bits, too_few_bits;
+-    int ms_mode = 0, is_mode = 0, tns_mode = 0, pred_mode = 0;
+     int chan_el_counter[4];
+     FFPsyWindowInfo windows[AAC_MAX_CHANNELS];
+
+@@ -1425,7 +1424,28 @@
+     if ((ret = ff_alloc_packet(avctx, avpkt, 8192 * s->channels)) < 0)
+         return ret;
+     frame_bits = its = 0;
++    cutoff = 1024;
+     do {
++        /* every retry starts from the pristine spectrum: the stereo tools,
++         * TNS and prediction filter the coefficients in place, and psy
++         * re-analyzes them */
++        if (its) {
++            for (i = 0; i < s->chan_map[0]; i++) {
++                chans = s->chan_map[i + 1] == TYPE_CPE ? 2 : 1;
++                for (ch = 0; ch < chans; ch++) {
++                    sce = &s->cpe[i].ch[ch];
++                    memcpy(sce->coeffs, sce->pcoeffs, sizeof(sce->coeffs));
++                    if (cutoff < 1024) {
++                        /* lowpass, per window */
++                        int nw = sce->ics.window_sequence[0] == EIGHT_SHORT_SEQUENCE ? 8 : 1;
++                        int len = 1024 / nw, cut = cutoff / nw;
++                        for (w = 0; w < nw; w++)
++                            memset(&sce->coeffs[w*len + cut], 0,
++                                   (len - cut) * sizeof(sce->coeffs[0]));
++                    }
++                }
++            }
++        }
+         init_put_bits(&s->pb, avpkt->data, avpkt->size);
+
+         if ((avctx->frame_num & 0xFF)==1 && !(avctx->flags & AV_CODEC_FLAG_BITEXACT))
+@@ -1491,8 +1511,6 @@
+                         s->coder->mark_pns(s, avctx, sce);
+                     s->coder->search_for_tns(s, sce);
+                     s->coder->apply_tns_filt(s, sce);
+-                    if (sce->tns.present)
+-                        tns_mode = 1;
+                 }
+             }
+
+@@ -1531,8 +1549,6 @@
+                 if (!tns_first && use_tns) {
+                     s->coder->search_for_tns(s, sce);
+                     s->coder->apply_tns_filt(s, sce);
+-                    if (sce->tns.present)
+-                        tns_mode = 1;
+                 }
+                 if (s->options.pns && s->coder->search_for_pns)
+                     s->coder->search_for_pns(s, avctx, sce);
+@@ -1544,7 +1560,6 @@
+                         s->coder->search_for_is(s, avctx, cpe);
+                     apply_intensity_stereo(cpe);
+                 }
+-                if (cpe->is_mode) is_mode = 1;
+             }
+             if (s->options.mid_side && s->options.coder != AAC_CODER_NMR) { /* Mid/Side stereo */
+                 if (s->options.mid_side == -1 && s->coder->search_for_ms)
+@@ -1559,7 +1574,6 @@
+                 if (cpe->common_window) {
+                     put_ics_info(s, &cpe->ch[0].ics);
+                     encode_ms_info(&s->pb, cpe);
+-                    if (cpe->ms_mode) ms_mode = 1;
+                 }
+             }
+             for (ch = 0; ch < chans; ch++) {
+@@ -1567,27 +1581,33 @@
+                 encode_individual_channel(avctx, s, &cpe->ch[ch], cpe->common_window);
+             }
+             start_ch += chans;
++        }
++
++        frame_bits = put_bits_count(&s->pb);
++
++        /* Out of lambda retries and still over the decoder buffer: rather
++         * than fail the encode or emit a frame a conforming decoder may
++         * reject, keep the coarsest lambda reached and shed the highest
++         * frequencies until the frame fits (an empty spectrum always does). */
++        if (frame_bits >= 6144 * s->channels - 3 && its >= 16 && cutoff) {
++            if (cutoff == 1024)
++                av_log(avctx, AV_LOG_WARNING, "Frame of %d bits exceeds the decoder "
++                       "buffer, reducing its bandwidth\n", frame_bits);
++            cutoff = cutoff * 3 / 4;
++            its++;
++            continue;
+         }
+
+         if (avctx->flags & AV_CODEC_FLAG_QSCALE) {
+             /* When using a constant Q-scale, don't mess with lambda, unless
+              * the frame does not fit the decoder buffer: retry coarser (the
+              * coders' legality caps shrink with lambda) */
+-            frame_bits = put_bits_count(&s->pb);
+             if (frame_bits < 6144 * s->channels - 3 || its >= 16)
+                 break;
+             s->lambda *= FFMIN(0.9f, (6144.0f * s->channels - 3) / frame_bits);
+-            for (i = 0; i < s->chan_map[0]; i++) {
+-                chans = s->chan_map[i + 1] == TYPE_CPE ? 2 : 1;
+-                for (ch = 0; ch < chans; ch++)
+-                    memcpy(s->cpe[i].ch[ch].coeffs, s->cpe[i].ch[ch].pcoeffs,
+-                           sizeof(s->cpe[i].ch[ch].coeffs));
+-            }
+             its++;
+             continue;
+         }
+-
+-        frame_bits = put_bits_count(&s->pb);
+
+         /* The NMR coder rate-controls itself (global-lambda reservoir servo):
+          * per-frame bits intentionally float around the nominal rate, so skip
+@@ -1608,9 +1628,10 @@
+
+         /* When strict bit-rate control is demanded */
+         if (avctx->bit_rate_tolerance == 0) {
+-            if (rate_bits < frame_bits) {
++            if (rate_bits < frame_bits && its < 16) {
+                 float ratio = ((float)rate_bits) / frame_bits;
+                 s->lambda *= FFMIN(0.9f, ratio);
++                its++;
+                 continue;
+             }
+             /* reset lambda when solution is found */
+@@ -1624,7 +1645,7 @@
+
+         if (   its == 0 /* for steady-state Q-scale tracking */
+             || (its < 5 && (frame_bits < too_few_bits || frame_bits > too_many_bits))
+-            || frame_bits >= 6144 * s->channels - 3  )
++            || (frame_bits >= 6144 * s->channels - 3 && its < 16))
+         {
+             float ratio = ((float)rate_bits) / frame_bits;
+
+@@ -1641,28 +1662,25 @@
+                 /* Not so fast though */
+                 ratio = sqrtf(ratio);
+             }
++            if (frame_bits >= 6144 * s->channels - 3) {
++                /* lambda winds up over quiet passages, far above where the
++                 * coder responds: restart an overflow from the nominal one,
++                 * and shrink at least in proportion to the overshoot (the
++                 * steady-state clamp above would allow 0.9 per retry) */
++                s->lambda = FFMIN(s->lambda, avctx->global_quality > 0 ? avctx->global_quality : 120);
++                ratio = FFMIN(ratio, FFMIN(0.9f, (6144.0f * s->channels - 3) / frame_bits));
++            }
+             s->lambda = av_clipf(s->lambda * ratio, FLT_EPSILON, 65536.f);
+
+             /* Keep iterating if we must reduce and lambda is in the sky */
+-            if (ratio > 0.9f && ratio < 1.1f) {
++            if (ratio > 0.9f && ratio < 1.1f)
+                 break;
+-            } else {
+-                if (is_mode || ms_mode || tns_mode || pred_mode) {
+-                    for (i = 0; i < s->chan_map[0]; i++) {
+-                        // Must restore coeffs
+-                        chans = tag == TYPE_CPE ? 2 : 1;
+-                        cpe = &s->cpe[i];
+-                        for (ch = 0; ch < chans; ch++)
+-                            memcpy(cpe->ch[ch].coeffs, cpe->ch[ch].pcoeffs, sizeof(cpe->ch[ch].coeffs));
+-                    }
+-                }
+-                its++;
+-            }
++            its++;
+         } else {
+             break;
+         }
+     } while (1);
+-    if (avctx->flags & AV_CODEC_FLAG_QSCALE)
++    if ((avctx->flags & AV_CODEC_FLAG_QSCALE) || cutoff < 1024)
+         s->lambda = avctx->global_quality > 0 ? avctx->global_quality : 120;
+
+     /* tool-usage stats over the final per-band decisions of this frame */

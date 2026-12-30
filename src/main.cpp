@@ -10,6 +10,7 @@
 #include <map>
 #include <deque>
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 
@@ -156,15 +157,20 @@ struct Colours {
   AVColorTransferCharacteristic transfer = AVCOL_TRC_UNSPECIFIED;
   AVColorSpace matrix = AVCOL_SPC_UNSPECIFIED;
 
-  static Colours of(const AVCodecParameters* par) { return { par->color_primaries, par->color_trc, par->color_space }; }
-  /** ProRes writes 0 for what it does not know. That is the matrix of RGB, and stands for nothing in the other two. */
-  static Colours of(const AVFrame* frame) {
+  // ProRes writes 0 for an unknown value. As of FFmpeg 9 this reaches the probe as well as the
+  // decoded frame. Zero is a real matrix for RGB in other codecs.
+  static Colours known(AVColorPrimaries primaries, AVColorTransferCharacteristic transfer, AVColorSpace matrix) {
     return {
-      frame->color_primaries ? frame->color_primaries : AVCOL_PRI_UNSPECIFIED,
-      frame->color_trc ? frame->color_trc : AVCOL_TRC_UNSPECIFIED,
-      frame->colorspace ? frame->colorspace : AVCOL_SPC_UNSPECIFIED,
+      primaries ? primaries : AVCOL_PRI_UNSPECIFIED,
+      transfer ? transfer : AVCOL_TRC_UNSPECIFIED,
+      matrix ? matrix : AVCOL_SPC_UNSPECIFIED,
     };
   }
+  static Colours of(const AVCodecParameters* par) {
+    if (par->codec_id == AV_CODEC_ID_PRORES) return known(par->color_primaries, par->color_trc, par->color_space);
+    return { par->color_primaries, par->color_trc, par->color_space };
+  }
+  static Colours of(const AVFrame* frame) { return known(frame->color_primaries, frame->color_trc, frame->colorspace); }
   Colours or_else(const Colours& other) const {
     return {
       primaries == AVCOL_PRI_UNSPECIFIED ? other.primaries : primaries,
@@ -206,8 +212,14 @@ typedef struct Index {
 // The page reads these three numbers together through a Float64Array. Positions can exceed 4 GB.
 static_assert(sizeof(Index) == 3 * sizeof(double));
 
-// Embind copies vector fields while returning a result. A large index can grow the heap and detach
-// an earlier view before even the first line of the worker runs. Make the transfer copy here.
+// A vector returned through embind is cloned on the Wasm heap. Hand off the packed
+// bytes before any other allocation can detach the view. Native callers use the entries.
+#ifdef __EMSCRIPTEN__
+using Keyframes = val;
+#else
+using Keyframes = std::vector<Index>;
+#endif
+
 static val output_bytes(const uint8_t* data, size_t size) {
   val bytes(typed_memory_view(size, data));
 #ifdef __EMSCRIPTEN__
@@ -221,6 +233,82 @@ template<typename T>
 static val vector_bytes(const std::vector<T>& values) {
   return output_bytes(reinterpret_cast<const uint8_t*>(values.data()), values.size() * sizeof(T));
 }
+
+#ifdef __EMSCRIPTEN__
+// A large fragment can have hundreds of packet slices. Resolve the heap view at
+// each write, with one JS call and no intermediate embind handle for the slice.
+EM_JS(EM_VAL, grow_output, (EM_VAL previous, size_t size), {
+  try {
+    const bytes = new Uint8Array(size);
+    const old = Emval.toValue(previous);
+    if (old) bytes.set(old);
+    return Emval.toHandle(bytes);
+  } catch {
+    return Emval.toHandle(undefined);
+  }
+});
+
+EM_JS(int, copy_payload, (EM_VAL output, const uint8_t* data, size_t size, size_t offset), {
+  try {
+    Emval.toValue(output).set(HEAPU8.subarray(data, data + size), offset);
+    return 1;
+  } catch {
+    return 0;
+  }
+});
+#endif
+
+// When movenc switches to direct output for mdat, AVIO first flushes the box header.
+// The length at its end includes every track. Copy each payload straight to its place
+// in the transferable result, before FFmpeg reuses the track buffer.
+struct Fragment {
+#ifdef __EMSCRIPTEN__
+  val bytes = val::undefined();
+  size_t used = 0, capacity = 0;
+
+  void clear() {
+    bytes = val::undefined();
+    used = capacity = 0;
+  }
+
+  int append(const uint8_t* data, size_t size, bool before_payload) {
+    if (size > INT_MAX - used) return AVERROR(ERANGE);
+    const size_t end = used + size;
+    if (end > capacity) {
+      size_t total = end;
+      if (before_payload && size >= 8 && AV_RB32(data + size - 4) == MKBETAG('m','d','a','t')) {
+        const uint32_t box = AV_RB32(data + size - 8);
+        if (box >= 8 && box - 8 <= INT_MAX - end) total += box - 8;
+      }
+      // An init segment or a final trailer can accompany the fragment in the same read.
+      // Report failures through AVIO so movenc restores direct mode and drops all packet references.
+      val next = val::take_ownership(grow_output(bytes.as_handle(), total));
+      if (next.isUndefined()) return AVERROR(ENOMEM);
+      bytes = std::move(next);
+      capacity = total;
+    }
+    if (!copy_payload(bytes.as_handle(), data, size, used)) return AVERROR(ENOMEM);
+    used = end;
+    return size;
+  }
+
+  val take() {
+    if (!used) return output_bytes(nullptr, 0);
+    val result = used == capacity ? bytes : bytes.call<val>("slice", 0, used);
+    clear();
+    return result;
+  }
+#else
+  std::vector<uint8_t> bytes;
+  void clear() { bytes.clear(); }
+  int append(const uint8_t* data, size_t size, bool) {
+    try { bytes.insert(bytes.end(), data, data + size); }
+    catch (const bad_alloc&) { return AVERROR(ENOMEM); }
+    return size;
+  }
+  val take() { return vector_bytes(bytes); }
+#endif
+};
 
 typedef struct Chapter {
   int index;
@@ -237,9 +325,9 @@ typedef struct InitResult {
   std::vector<AudioStream> audio_streams;
   int audio_stream_index;
   IOInfo info;
-  std::vector<Index> indexes;
+  Keyframes indexes;
   std::vector<Chapter> chapters;
-  std::vector<uint8_t> video_extradata;
+  val video_extradata;
   double timestamp_offset;
   bool has_audio;
   val video_info;
@@ -272,8 +360,8 @@ typedef struct ThumbnailInitResult {
   val video_info;
   double duration;
   std::string video_mime_type;
-  std::vector<uint8_t> video_extradata;
-  std::vector<Index> indexes;
+  val video_extradata;
+  Keyframes indexes;
 } ThumbnailInitResult;
 
 // `data` is tightly packed RGBA at width * height * 4, ready for an ImageData with no further conversion
@@ -521,7 +609,7 @@ public:
   static constexpr int64_t INSTANT = 10;
   /** In microseconds, from the first of them to the one that is seen. Chrome leaves out a picture within 1 ms of another. */
   static constexpr int64_t APART = 2000;
-  AVPacket* pending_audio = nullptr;
+  Packet pending_audio;
 
   /**
    * Chrome plays sound by its length, whatever the times of its packets say, and the encoder counts the same way. So where
@@ -591,7 +679,8 @@ public:
 
   // whether av_write_trailer has already run against the CURRENT output context
   bool output_finalized = false;
-  std::vector<uint8_t> write_vector;
+  int64_t header_bytes = 0;
+  Fragment output;
   std::vector<SubtitleFragment> subtitles;
   std::vector<AudioStream> audio_streams;
   int selected_audio_index = -1;
@@ -605,8 +694,6 @@ public:
   std::set<std::string> browser_audio_codecs;
   /** set between write_header and the delayed moov finishing in avio_write_data_type */
   bool header_pending = false;
-  /** set by seek() with delay_moov so every AVIO_DATA_MARKER_HEADER chunk of its rebuilt init segment is dropped */
-  bool drop_pending_header = false;
 
   /**
    * Every timestamp written is content time plus this, so nothing is negative: a B-frame stream's first decode times
@@ -689,11 +776,11 @@ public:
 
   std::string parse_mp4a_mime_type(AVCodecParameters* in_codecpar) {
     switch (in_codecpar->profile) {
-      case FF_PROFILE_AAC_LOW:  return "mp4a.40.2";   // AAC-LC
-      case FF_PROFILE_AAC_HE:   return "mp4a.40.5";   // HE-AAC / AAC+ (SBR)
-      case FF_PROFILE_AAC_HE_V2:return "mp4a.40.29";  // HE-AAC v2 (SBR+PS)
-      case FF_PROFILE_AAC_LD:   return "mp4a.40.23";  // AAC-LD
-      case FF_PROFILE_AAC_ELD:  return "mp4a.40.39";  // AAC-ELD
+      case AV_PROFILE_AAC_LOW:  return "mp4a.40.2";   // AAC-LC
+      case AV_PROFILE_AAC_HE:   return "mp4a.40.5";   // HE-AAC / AAC+ (SBR)
+      case AV_PROFILE_AAC_HE_V2:return "mp4a.40.29";  // HE-AAC v2 (SBR+PS)
+      case AV_PROFILE_AAC_LD:   return "mp4a.40.23";  // AAC-LD
+      case AV_PROFILE_AAC_ELD:  return "mp4a.40.39";  // AAC-ELD
       // AAC-LC, rather than a string no browser accepts. A profile lavf could not work out is not a
       // reason to make the whole file unplayable, and it is what all but a rounding error of files carry.
       default:                  return "mp4a.40.2";
@@ -1093,7 +1180,7 @@ public:
       av_packet_rescale_ts(output_packet, audio_avcc->time_base, out_stream->time_base);
 
       if (sound_alone) account_audio(output_packet);
-      response = av_interleaved_write_frame(output_format_context, output_packet);
+      response = write_packet(output_packet);
       if (response != 0) {
           printf("Error %d while writing encoded packet: %s\n", response, av_err2str(response));
           return -1;
@@ -1404,7 +1491,6 @@ public:
     // a fresh output context has not been finalized, whatever the previous one had done
     output_finalized = false;
     header_pending = false;
-    drop_pending_header = false;
     last_video_dts = AV_NOPTS_VALUE;
     last_audio_dts = AV_NOPTS_VALUE;
     total_clamped_audio_dts = 0;
@@ -1447,9 +1533,8 @@ public:
   void destroy_output() {
     pending_video.reset();
     clear_video_queues();
-    av_packet_free(&pending_audio);
+    pending_audio.reset();
     header_pending = false;
-    drop_pending_header = false;
     if (output_avio_context) {
       av_free(output_avio_context->buffer);
       output_avio_context->buffer = nullptr;
@@ -1466,9 +1551,19 @@ public:
   void find_video_stream() {
     // what the container says of the colours, for FFmpeg's HEVC decoder forgets it where the stream says nothing
     std::vector<Colours> said;
-    for (unsigned i = 0; i < input_format_context->nb_streams; i++)
-      said.push_back(Colours::of(input_format_context->streams[i]->codecpar));
-    int ret = avformat_find_stream_info(input_format_context, nullptr);
+    std::vector<AVDictionary*> probe(input_format_context->nb_streams);
+    for (unsigned i = 0; i < probe.size(); i++) {
+      const auto* par = input_format_context->streams[i]->codecpar;
+      said.push_back(Colours::of(par));
+      // FFmpeg 9 can parse picture headers and infer reordering without reconstructing
+      // pixels. Only the probe gets these options. Playback and previews open their own decoder.
+      if (par->codec_id == AV_CODEC_ID_H264 || par->codec_id == AV_CODEC_ID_HEVC) {
+        av_dict_set(&probe[i], "skip_pred", "all", 0);
+        av_dict_set(&probe[i], "skip_idct", "all", 0);
+      }
+    }
+    int ret = avformat_find_stream_info(input_format_context, probe.data());
+    for (auto& options : probe) av_dict_free(&options);
     if (ret < 0) {
       throw std::runtime_error(
         "Could not find stream info: " + ffmpegErrStr(ret)
@@ -1553,7 +1648,7 @@ public:
   // Goes further back than asked, since a decoder needs a run-up: more than 0.1 s for lossless WMA and an MP3 of 8 kbit/s. What
   // is converted loses it again in encode_fifo().
   int seek_sound(double timestamp) {
-    const auto* stream = input_format_context->streams[audio_index];
+    auto* stream = input_format_context->streams[audio_index];
     // FLAC refuses the last places before its end, and old RealAudio all of them
     for (double back = needs_audio_transcoding ? 1 : 0.1; back < timestamp; back *= 2) {
       const double from = timestamp - back;
@@ -1564,8 +1659,11 @@ public:
       return 0;
     }
     next_audio_pts = 0;
-    // Opus starts before 0 in Matroska
-    const int64_t start = stream->start_time == AV_NOPTS_VALUE ? 0 : min<int64_t>(stream->start_time, 0);
+    // Matroska can index both the first Opus packet (-7 ms) and the cue for it (0).
+    // FFmpeg 9 reports the start after codec delay. Seeking there skips the first packet.
+    int64_t start = stream->start_time == AV_NOPTS_VALUE ? 0 : min<int64_t>(stream->start_time, 0);
+    if (const auto* first = avformat_index_get_entry(stream, 0); first && first->timestamp != AV_NOPTS_VALUE)
+      start = min(start, first->timestamp);
     if (av_seek_frame(input_format_context, audio_index, start, AVSEEK_FLAG_BACKWARD) >= 0
         || av_seek_frame(input_format_context, -1, 0, AVSEEK_FLAG_BYTE) >= 0) return 0;
     // Shorten refuses that as well
@@ -1608,17 +1706,40 @@ public:
     const int64_t delay = index_delay(stream);
     const int64_t gap = in_fragments() ? av_rescale_q(10, { 1, 1 }, stream->time_base) : INT64_MAX;
     const int count = avformat_index_get_entries_count(stream);
+    const auto visible = [](const AVIndexEntry* entry) {
+      return (entry->flags & (AVINDEX_KEYFRAME | AVINDEX_DISCARD_FRAME)) == AVINDEX_KEYFRAME;
+    };
+    // An MP4 index includes every picture. Count only the keys before a large allocation.
+    int keys = count;
+    if (count > 1024) {
+      keys = 0;
+      for (int i = 0; i < count; i++) keys += visible(avformat_index_get_entry(stream, i));
+    }
+    keyframes.reserve(keys);
+    const auto offset = offset_in(stream->time_base);
+    const double seconds = av_q2d(stream->time_base);
     for (int i = 0; i < count; i++) {
-      const AVIndexEntry* entry = avformat_index_get_entry(stream, i);
+      const auto* entry = avformat_index_get_entry(stream, i);
       if (gap != INT64_MAX && i && entry->timestamp - avformat_index_get_entry(stream, i - 1)->timestamp > gap) break;
-      if (!(entry->flags & AVINDEX_KEYFRAME) || entry->flags & AVINDEX_DISCARD_FRAME) continue;
-      Index index;
-      index.index = i;
-      index.pos = entry->pos;
-      index.timestamp = content_seconds(entry->timestamp + delay, stream->time_base);
-      keyframes.push_back(index);
+      if (visible(entry)) keyframes.push_back({ double(i), (entry->timestamp + delay - offset) * seconds, double(entry->pos) });
     }
     return keyframes;
+  }
+
+  template<typename Result>
+  void load_index(Result& result) {
+    // Seeking populates Matroska's cues and returns the input to the first packet.
+    AVStream* stream = song() ? nullptr : input_format_context->streams[video_stream_index];
+    if (stream) seek_to_start();
+    auto keys = stream ? list_keyframes(stream) : std::vector<Index>{};
+#ifdef __EMSCRIPTEN__
+    result.indexes = vector_bytes(keys);
+#else
+    result.indexes = std::move(keys);
+#endif
+    const auto* par = stream ? stream->codecpar : nullptr;
+    result.video_extradata = par && par->extradata && par->extradata_size > 0
+      ? output_bytes(par->extradata, par->extradata_size) : output_bytes(nullptr, 0);
   }
 
   std::string parse_video_mime_type(AVStream* in_stream) {
@@ -1946,10 +2067,10 @@ public:
       if (!skip) header_rate = stream->codecpar->sample_rate;
       stream->codecpar->sample_rate = header_rate;
     }
-    write_header();
+    write_header(skip);
   }
 
-  void write_header() {
+  void write_header(bool reuse_init) {
     AVDictionary* opts = nullptr;
     av_dict_set(&opts, "strict", "experimental", 0);
     av_dict_set(&opts, "c", "copy", 0);
@@ -1963,7 +2084,10 @@ public:
      * until that packet has been muxed. Everything else keeps the old flags, and the old bytes, which is
      * why this is conditional rather than always on.
      */
-    header_pending = needs_delayed_moov();
+    // A seek reuses the caller's init segment. The new position may be past the end of
+    // the audio, where no packet can ever supply another AC-3 configuration.
+    header_pending = !reuse_init && needs_delayed_moov();
+    if (reuse_init) av_dict_set(&opts, "reuse_init", "1", 0);
     av_dict_set(
       &opts,
       "movflags",
@@ -1986,14 +2110,19 @@ public:
     av_dict_set(&opts, "avoid_negative_ts", "disabled", 0);
     av_dict_set(&opts, "output_ts_offset", std::to_string(OUTPUT_TS_OFFSET_SECONDS).c_str(), 0);
 
-    // synchronously drives the custom avio_write, which is how the mp4 init segment lands in write_vector and is returned as result.data
+    if (!reuse_init) header_bytes = 0;
     int ret = avformat_write_header(output_format_context, &opts);
     av_dict_free(&opts);
+    // The final header flush happens after FFmpeg checks the callback's status.
+    check_output(output_avio_context->error);
     if (ret < 0) {
       throw std::runtime_error(
         "Could not write header: " + ffmpegErrStr(ret)
       );
     }
+    // tfra indexes moof boxes by absolute file position. This new, empty AVIO
+    // buffer follows the original ftyp and moov, even on a seek to zero.
+    if (reuse_init) output_avio_context->pos = header_bytes;
   }
 
   void reset_fragment() {
@@ -2007,7 +2136,7 @@ public:
     frag_max_pts = AV_NOPTS_VALUE;
     pending_video.reset();
     clear_video_queues();
-    av_packet_free(&pending_audio);
+    pending_audio.reset();
     waiting_audio.clear();
     place = {};
     audio_end = INFINITY;
@@ -2463,6 +2592,43 @@ public:
       desc->log2_chroma_w <= 1 && desc->log2_chroma_h <= desc->log2_chroma_w;
   }
 
+  // Full-range BT.709 screen recordings. Use the same 16-bit fixed-point
+  // coefficients for groups of four pixels and the scalar tail. Chroma is centred at 128.
+  static void convert_rgb(const AVFrame* src, AVFrame* dst) {
+    for (int row = 0; row < src->height; ++row) {
+      const auto* g = src->data[0] + row * src->linesize[0];
+      const auto* b = src->data[1] + row * src->linesize[1];
+      const auto* r = src->data[2] + row * src->linesize[2];
+      auto* y = dst->data[0] + row * dst->linesize[0];
+      auto* u = dst->data[1] + row * dst->linesize[1];
+      auto* v = dst->data[2] + row * dst->linesize[2];
+      int x = 0;
+      const auto convert = [&](auto red, auto green, auto blue, auto put) {
+        const auto rg = red - green, bg = blue - green;
+        constexpr int bias = (128 << 16) + (1 << 15);
+        put(y + x, (green * 65536 + 13933 * rg + 4732 * bg + 32768) >> 16);
+        put(u + x, (32768 * bg - 7509 * rg + bias) >> 16);
+        put(v + x, (32768 * rg - 3005 * bg + bias) >> 16);
+      };
+#ifdef __wasm_simd128__
+      using Bytes = uint8_t __attribute__((vector_size(4)));
+      using Pixels = int __attribute__((vector_size(16)));
+      const auto get = [](const uint8_t* ptr) {
+        Bytes data;
+        memcpy(&data, ptr, sizeof data);
+        return __builtin_convertvector(data, Pixels);
+      };
+      for (; x + 4 <= src->width; x += 4)
+        convert(get(r + x), get(g + x), get(b + x), [](uint8_t* ptr, Pixels values) {
+          const Bytes data = __builtin_convertvector(__builtin_elementwise_min(values, Pixels{255,255,255,255}), Bytes);
+          memcpy(ptr, &data, sizeof data);
+        });
+#endif
+      for (; x < src->width; ++x)
+        convert(int(r[x]), int(g[x]), int(b[x]), [](uint8_t* ptr, int value) { *ptr = min(255, value); });
+    }
+  }
+
   /** Old formats have layouts that the caller gets no picture in, such as the 4:1:1 of a camcorder's tape. It gets the closest one. */
   void make_drawable(AVFrame* frame) {
     const auto format = static_cast<AVPixelFormat>(frame->format);
@@ -2472,25 +2638,34 @@ public:
       AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV422P, AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV420P10, AV_PIX_FMT_YUV422P10, AV_PIX_FMT_YUV444P10, AV_PIX_FMT_NONE,
     };
     AVFrame* drawable = av_frame_alloc();
+    if (!drawable) throw bad_alloc();
     drawable->format = avcodec_find_best_pix_fmt_of_list(LAYOUTS, format, 0, nullptr);
     drawable->width = frame->width;
     drawable->height = frame->height;
-    if (!layout_context && (layout_context = sws_alloc_context())) {
-      // the colours lie at the first of the pixels that share them, and the call below takes that over
-      for (const char* side : { "src_h_chr_pos", "dst_h_chr_pos" }) av_opt_set_int(layout_context, side, 0, 0);
-    }
-    layout_context = sws_getCachedContext(layout_context, frame->width, frame->height, format, frame->width, frame->height,
-      static_cast<AVPixelFormat>(drawable->format), SWS_BILINEAR, nullptr, nullptr, nullptr);
-    // unless told, swscale takes gray and RGB for full range and writes limited, and turns RGB into the colours of BT.601. Those of a palette always
-    const int full = frame->color_range == AVCOL_RANGE_JPEG;
-    const int* matrix = sws_getCoefficients(AVCOL_SPC_BT709);
-    if (layout_context) sws_setColorspaceDetails(layout_context, matrix, full, matrix, full, 0, 1 << 16, 1 << 16);
+    const bool full = frame->color_range == AVCOL_RANGE_JPEG;
+    const bool planar_rgb = format == AV_PIX_FMT_GBRP && full && drawable->format == AV_PIX_FMT_YUV444P;
     if (desc->flags & AV_PIX_FMT_FLAG_PAL) frame->colorspace = AVCOL_SPC_SMPTE170M;
     else if (desc->flags & AV_PIX_FMT_FLAG_RGB) frame->colorspace = AVCOL_SPC_BT709;
-    if (!layout_context || av_frame_copy_props(drawable, frame) < 0 || av_frame_get_buffer(drawable, 0) < 0 ||
-        sws_scale(layout_context, frame->data, frame->linesize, 0, frame->height, drawable->data, drawable->linesize) < 0) {
+    if (av_frame_copy_props(drawable, frame) < 0 || av_frame_get_buffer(drawable, planar_rgb ? 1 : 0) < 0) {
       av_frame_free(&drawable);
-      throw runtime_error("Could not convert a picture");
+      throw bad_alloc();
+    }
+    if (planar_rgb) {
+      convert_rgb(frame, drawable);
+    } else {
+      if (!layout_context && (layout_context = sws_alloc_context())) {
+        // Chroma is at the first of the pixels that share it. The cached context takes these settings over.
+        for (const char* side : { "src_h_chr_pos", "dst_h_chr_pos" }) av_opt_set_int(layout_context, side, 0, 0);
+      }
+      layout_context = sws_getCachedContext(layout_context, frame->width, frame->height, format, frame->width, frame->height,
+        static_cast<AVPixelFormat>(drawable->format), SWS_BILINEAR, nullptr, nullptr, nullptr);
+      // swscale also uses the requested matrix when it expands a palette in FFmpeg 9.
+      const int* matrix = sws_getCoefficients(desc->flags & AV_PIX_FMT_FLAG_PAL ? SWS_CS_ITU601 : SWS_CS_ITU709);
+      if (layout_context) sws_setColorspaceDetails(layout_context, matrix, full, matrix, full, 0, 1 << 16, 1 << 16);
+      if (!layout_context || sws_scale(layout_context, frame->data, frame->linesize, 0, frame->height, drawable->data, drawable->linesize) < 0) {
+        av_frame_free(&drawable);
+        throw runtime_error("Could not convert a picture");
+      }
     }
     av_frame_unref(frame);
     av_frame_move_ref(frame, drawable);
@@ -2847,19 +3022,7 @@ public:
     result.video_mime_type = video_mime_type;
     result.video_info = video_info();
 
-    // seeking to the start is what makes lavf populate the seeking cues this walks
-    seek_to_start();
-
-    AVStream* in_stream = input_format_context->streams[video_stream_index];
-    result.indexes = list_keyframes(in_stream);
-
-    AVCodecParameters* in_codecpar = in_stream->codecpar;
-    if (in_codecpar->extradata && in_codecpar->extradata_size > 0) {
-      result.video_extradata.assign(
-        in_codecpar->extradata,
-        in_codecpar->extradata + in_codecpar->extradata_size
-      );
-    }
+    load_index(result);
 
     read_data_function = val::undefined();
     return result;
@@ -2896,7 +3059,7 @@ public:
 
     reset_fragment();
     cut_on_length_until = SEEK_FRAGMENT_WINDOW;
-    write_vector.clear();
+    output.clear();
     subtitles.clear();
     video_mime_type.clear();
     audio_mime_type.clear();
@@ -2949,21 +3112,7 @@ public:
       result.chapters.push_back(chapter);
     }
 
-    if (!song()) {
-      // this is needed to load the seeking cues / indexes
-      seek_to_start();
-
-      AVStream* in_stream = input_format_context->streams[video_stream_index];
-      AVCodecParameters* in_codecpar = in_stream->codecpar;
-      result.indexes = list_keyframes(in_stream);
-
-      if (in_codecpar->extradata && in_codecpar->extradata_size > 0) {
-        result.video_extradata.assign(
-          in_codecpar->extradata,
-          in_codecpar->extradata + in_codecpar->extradata_size
-        );
-      }
-    }
+    load_index(result);
 
     /*
      * A delayed moov means there is nothing to hand back yet, so one read is done here to produce it.
@@ -2978,7 +3127,7 @@ public:
       result.subtitles.insert(result.subtitles.end(), fragment.subtitles.begin(), fragment.subtitles.end());
       result.data = fragment.data;
     } else {
-      result.data = vector_bytes(write_vector);
+      result.data = output.take();
     }
 
     read_data_function = val::undefined();
@@ -3035,18 +3184,18 @@ public:
 
   void flush_pending_audio(int64_t next_dts) {
     if (!pending_audio) return;
-    set_lookahead_duration(pending_audio, next_dts);
-    if (sound_alone) account_audio(pending_audio);
-    if (int ret = av_interleaved_write_frame(output_format_context, pending_audio); ret < 0)
+    Packet pending = std::move(pending_audio);
+    set_lookahead_duration(pending.get(), next_dts);
+    if (sound_alone) account_audio(pending.get());
+    if (int ret = write_packet(pending.get()); ret < 0)
       printf("ERROR: could not write interleaved frame | %s \n", av_err2str(ret));
-    av_packet_free(&pending_audio);
   }
 
   // copied sound goes out once the time of the next packet says how long it lasts
-  void copy_audio(AVPacket* pkt) {
-    clamp_monotonic_dts(pkt, last_audio_dts, total_clamped_audio_dts, "audio");
+  void copy_audio(Packet pkt) {
+    clamp_monotonic_dts(pkt.get(), last_audio_dts, total_clamped_audio_dts, "audio");
     flush_pending_audio(pkt->dts);
-    pending_audio = pkt;
+    pending_audio = std::move(pkt);
   }
 
   bool copies_aac() const {
@@ -3112,7 +3261,7 @@ public:
       pkt->stream_index = out_stream->index;
       pkt->flags = AV_PKT_FLAG_KEY;
       pkt->pts = pkt->dts = llround((audio_end + seconds * i / count) / av_q2d(out_stream->time_base));
-      copy_audio(pkt);
+      copy_audio(Packet(pkt));
     }
     audio_end += count * silence.seconds;
     return 0;
@@ -3185,8 +3334,9 @@ public:
         if (write_silence(part, out_stream) < 0) printf("ERROR: could not write silence\n");
         else if (part < hole) return;
       }
-      AVPacket* pkt = waiting_audio.front().release();
+      Packet current = std::move(waiting_audio.front());
       waiting_audio.pop_front();
+      AVPacket* pkt = current.get();
       if (pkt->pos >= 0) audio_pos = pkt->pos;
       if (aac_changes(pkt)) convert_copied_audio(pkt, out_stream);
       if (needs_audio_transcoding) {
@@ -3198,10 +3348,8 @@ public:
       } else {
         audio_end = (audio_end == INFINITY ? audio_time(pkt) : audio_end) + audio_length(pkt);
         av_packet_rescale_ts(pkt, input_format_context->streams[audio_index]->time_base, out_stream->time_base);
-        copy_audio(pkt);
-        continue;
+        copy_audio(std::move(current));
       }
-      av_packet_free(&pkt);
     }
   }
 
@@ -3352,8 +3500,8 @@ public:
     drop_cut_video();
   }
 
-  int flush_pending_video(int64_t next_dts, double next_pts = NAN) {
-    if (!pending_video.packet) return 0;
+  void flush_pending_video(int64_t next_dts, double next_pts = NAN) {
+    if (!pending_video.packet) return;
     set_lookahead_duration(pending_video.packet, next_dts);
     const double saved_pts = pending_video.pts;
     const int64_t saved_pos = pending_video.pos;
@@ -3361,9 +3509,13 @@ public:
     const AVRational saved_time_base = pending_video.time_base;
     const int64_t pkt_duration = pending_video.packet->duration;
     const int64_t pkt_pts = pending_video.packet->pts;
-    int ret = av_interleaved_write_frame(output_format_context, pending_video.packet);
+    int ret = write_packet(pending_video.packet);
     pending_video.reset();
-    if (ret < 0) return ret;
+    if (ret < 0) {
+      // An isolated bad input packet need not discard the next picture.
+      printf("Error writing frame: %s\n", ffmpegErrStr(ret).c_str());
+      return;
+    }
     if (!frag_open) {
       frag_open = true;
       frag_pts = saved_pts;
@@ -3381,14 +3533,43 @@ public:
     if (pkt_pts != AV_NOPTS_VALUE && (frag_max_pts == AV_NOPTS_VALUE || pkt_pts > frag_max_pts)) {
       frag_max_pts = pkt_pts;
     }
-    return 0;
+  }
+
+  void check_output(int status) {
+    if (status >= 0) return;
+    // A failed fragment is unusable until seek() rebuilds the muxer.
+    output_avio_context->error = status;
+    output.clear();
+    read_data_function = val::undefined();
+    throw runtime_error("Could not write MP4 fragment: " + ffmpegErrStr(status));
+  }
+
+  int write_packet(AVPacket* pkt) {
+    const int ret = av_interleaved_write_frame(output_format_context, pkt);
+    // The interleaver may run out of memory before the muxer or AVIO sees the packet.
+    if (ret == AVERROR(ENOMEM)) check_output(ret);
+    check_output(output_avio_context->error);
+    return ret;
+  }
+
+  bool flush_fragment(bool allow_header_only) {
+    check_output(av_interleaved_write_frame(output_format_context, nullptr));
+    check_output(av_write_frame(output_format_context, nullptr));
+    // With delay_moov the first flush writes only the header. The second
+    // writes the media. Audio-only init leaves that media for the next read.
+    if (header_pending) {
+      if (allow_header_only) return false;
+      check_output(av_write_frame(output_format_context, nullptr));
+    }
+    return true;
   }
 
   ReadResult read(emscripten::val read_function) {
+    if (output_avio_context) check_output(output_avio_context->error);
     read_data_function = read_function;
     forget_failed_read();
 
-    write_vector.clear();
+    output.clear();
     subtitles.clear();
     frag_closed = false;
 
@@ -3401,14 +3582,7 @@ public:
       if (output_finalized) { finished = true; break; }
       // Beside a full queue of pictures the rest of a second of sound only comes once some of them are taken
       if (sound_alone && frag_open && frag_seconds >= (backpressure ? min(FRAGMENT_SECONDS, queued_seconds() / 5) : sound_fragment_seconds())) {
-        if (av_interleaved_write_frame(output_format_context, nullptr) < 0 ||
-            av_write_frame(output_format_context, nullptr) < 0)
-          throw runtime_error("Could not flush audio fragment");
-        // With delay_moov the first flush writes only the header. Leave the
-        // media for read(), except on seek where the new header is discarded.
-        if (header_pending && !drop_pending_header) break;
-        if (header_pending && av_write_frame(output_format_context, nullptr) < 0)
-          throw runtime_error("Could not flush delayed audio fragment");
+        if (!flush_fragment(true)) break;
         frag_open = false;
         wrote = false;
         break;
@@ -3470,13 +3644,12 @@ public:
                 }
               }
               flush_pending_audio(AV_NOPTS_VALUE);
-              if (flush_pending_video(AV_NOPTS_VALUE) < 0) {
-                printf("Error writing final video frame\n");
-              }
+              flush_pending_video(AV_NOPTS_VALUE);
               avio_flush(output_format_context->pb);
-              av_write_trailer(output_format_context);
+              const int trailer = av_write_trailer(output_format_context);
               output_finalized = true;
               frag_open = false;
+              check_output(trailer);
             }
             finished = true;
             break;
@@ -3558,7 +3731,8 @@ public:
         if (hold_cut_video(video_item)) continue;
       }
 
-      AVPacket* vpkt = video_item.packet;
+      Packet incoming(video_item.packet);
+      AVPacket* vpkt = incoming.get();
       const double packet_seconds = video_item.seconds;
       const int64_t packet_pos = video_item.pos;
       const AVRational out_time_base = video_item.out_time_base;
@@ -3582,11 +3756,7 @@ public:
        * and length, which is shorter after a seek or the start. See SEEK_FRAGMENT_WINDOW.
        */
       const double packet_pts_seconds = vpkt->pts * av_q2d(out_time_base);
-      int ret = flush_pending_video(vpkt->dts, packet_pts_seconds);
-      if (ret < 0) {
-        // Pending was rejected and freed; keep the incoming packet so one muxer error cannot drop two frames.
-        printf("Error writing frame: %s\n", ffmpegErrStr(ret).c_str());
-      }
+      flush_pending_video(vpkt->dts, packet_pts_seconds);
 
       const double longest =
         packet_pts_seconds < cut_on_length_until ? FRAGMENT_SECONDS : LONGEST_FRAGMENT_SECONDS;
@@ -3617,19 +3787,12 @@ public:
         closed_pos = frag_pos;
         closed_seconds = frag_seconds;
         frag_closed = true;
-        if ((ret = av_interleaved_write_frame(output_format_context, nullptr)) < 0) {
-          printf("Error flushing interleave queue: %s\n", ffmpegErrStr(ret).c_str());
-        }
-        // flushes the fragment, which drives avio_write and sets wrote
-        av_write_frame(output_format_context, nullptr);
-        // with delay_moov the first flush writes only the header, and the fragment would come out with the next one, under its time
-        if (header_pending) av_write_frame(output_format_context, nullptr);
+        flush_fragment(false);
         frag_open = false;
         frag_max_pts = AV_NOPTS_VALUE;
       }
 
-      pending_video = { vpkt, max(packet_pts_seconds, seen_from), packet_pos, packet_seconds, out_time_base };
-
+      pending_video = { incoming.release(), max(packet_pts_seconds, seen_from), packet_pos, packet_seconds, out_time_base };
       if (wrote) {
         wrote = false;
         break;
@@ -3638,7 +3801,7 @@ public:
 
     ReadResult result;
     result.subtitles = std::move(subtitles);
-    result.data = vector_bytes(write_vector);
+    result.data = output.take();
     // the fragment this call closed, or at EOF the one the trailer flushed
     result.offset = frag_closed ? closed_pos : frag_pos;
     result.pts = frag_closed ? closed_pts : frag_pts;
@@ -3682,7 +3845,7 @@ public:
 
     reset_fragment();
     heard_from = timestamp - 0.05;
-    write_vector.clear();
+    output.clear();
     subtitles.clear();
 
     needs_audio_transcoding = false;
@@ -3690,10 +3853,10 @@ public:
     init_output();
     init_streams(true);
     prepare_output(true);
-    write_vector.clear();
-    // With delay_moov, write_header() emitted nothing yet; drop its delayed ftyp+moov marker chunks
-    // so seek() emits media segments only, matching every other codec.
-    drop_pending_header = header_pending;
+    // At 8 kHz one AAC frame spans 128 ms. Starting the encoder just 50 ms
+    // before a jump can soften the first 10 ms of an onset at the target.
+    if (song() && audio_avcc && heard_from > 0)
+      heard_from = min(heard_from, max(0.0, timestamp - double(aac_frame_size) / audio_avcc->sample_rate));
     subtitles.clear();
     wrote = false;
 
@@ -3731,7 +3894,7 @@ public:
 
     if (software && audio_index < 0) {
       ReadResult result;
-      result.data = vector_bytes(write_vector);
+      result.data = output.take();
       result.generation = generation;
       read_data_function = val::undefined();
       return result;
@@ -3821,7 +3984,7 @@ private:
    * movenc marks every write of ftyp+moov with AVIO_DATA_MARKER_HEADER (both non-delayed write_header
    * and delayed mov_flush_fragment), and switches to SYNC_POINT / BOUNDARY_POINT / TRAILER before
    * emitting moof+mdat or mfra. Classifying by marker handles delayed headers spanning any number of
-   * writes without setting wrote early on init() or leaking trailing header bytes on seek().
+   * writes without setting wrote early on init().
    */
   static int avio_write_data_type(
     void* opaque,
@@ -3833,24 +3996,20 @@ private:
     Remuxer* self = reinterpret_cast<Remuxer*>(opaque);
     if (buf_size <= 0) return buf_size;
     if (type == AVIO_DATA_MARKER_HEADER) {
-      if (self->drop_pending_header) return buf_size;
-      self->write_vector.insert(self->write_vector.end(), buf, buf + buf_size);
-      return buf_size;
+      self->header_bytes += buf_size;
+    } else {
+      self->header_pending = false;
+      self->wrote = true;
     }
-    self->header_pending = false;
-    self->drop_pending_header = false;
-    self->wrote = true;
-    self->write_vector.insert(self->write_vector.end(), buf, buf + buf_size);
-    return buf_size;
+    const auto* io = self->output_avio_context;
+    return self->output.append(buf, buf_size, io->direct && buf == io->buffer);
   }
 };
 
 EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
   emscripten::register_vector<SubtitleFragment>("VectorSubtitleFragment");
   emscripten::register_vector<AudioStream>("VectorAudioStream");
-  emscripten::class_<std::vector<Index>>("VectorIndex").function("bytes", &vector_bytes<Index>);
   emscripten::register_vector<Chapter>("VectorChapter");
-  emscripten::class_<std::vector<uint8_t>>("VectorUInt8").function("bytes", &vector_bytes<uint8_t>);
 
   emscripten::value_object<SubtitleFragment>("SubtitleFragment")
     .field("streamIndex", &SubtitleFragment::streamIndex)

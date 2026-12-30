@@ -33,14 +33,16 @@ export const attachmentsAt = async (
 ): Promise<Attachment[]> => {
   if (pos < 0 || pos >= length) return []
   const bytesAt = async (offset: number, size: number) => {
-    const bytes = new Uint8Array(size)
+    let bytes: Uint8Array | undefined
     for (let at = 0; at < size;) {
       const { resolved, rejected } = await read(offset + at, Math.min(bufferSize, size - at))
       if (rejected || !resolved.length) throw new Error('Cancelled')
+      if (resolved.length === size) return resolved
+      bytes ??= new Uint8Array(size)
       bytes.set(resolved, at)
       at += resolved.length
     }
-    return bytes
+    return bytes ?? new Uint8Array(0)
   }
   const head = await bytesAt(pos, Math.min(12, length - pos))
   const id = numberAt(head, 0, true)

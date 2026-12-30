@@ -5,9 +5,10 @@ row or column only when the corresponding weight is nonzero.
 
 --- a/libavcodec/pel_template.c
 +++ b/libavcodec/pel_template.c
-@@ -26,4 +26,17 @@
- #include "bit_depth_template.c"
+@@ -25,4 +25,17 @@
 
+ #include "bit_depth_template.c"
++
 +#if defined(__wasm_simd128__) && BIT_DEPTH > 8
 +#include <wasm_simd128.h>
 +#define AVG_ROW_avg(a, b) wasm_u16x8_avgr(wasm_v128_load(a), b)
@@ -20,9 +21,8 @@ row or column only when the corresponding weight is nonzero.
 +           AV_RN4P(pixels + 4 * sizeof(pixel)));                            \
 +    } while (0)
 +#endif
-+
+
  #define DEF_PEL(OPNAME, OP)                                             \
- static inline void FUNCC(OPNAME ## _pixels2)(uint8_t *block,            \
 @@ -60,7 +73,5 @@
      int i;                                                              \
      for (i = 0; i < h; i++) {                                           \
@@ -40,8 +40,8 @@ row or column only when the corresponding weight is nonzero.
 +#undef AVG_ROW_put
 --- a/libavcodec/h264chroma.c
 +++ b/libavcodec/h264chroma.c
-@@ -39,4 +39,45 @@
-     c->avg_h264_chroma_pixels_tab[3] = avg_h264_chroma_mc1_ ## depth ## _c; \
+@@ -41,4 +41,45 @@
+     c->avg_h264_chroma_pixels_tab[2] = ff_avg_h264_chroma_mc2_ ## depth ## _c; \
 
 +#ifdef __wasm_simd128__
 +#include <wasm_simd128.h>
@@ -86,7 +86,7 @@ row or column only when the corresponding weight is nonzero.
 +
  av_cold void ff_h264chroma_init(H264ChromaContext *c, int bit_depth)
  {
-@@ -47,5 +88,10 @@
+@@ -49,5 +90,10 @@
      }
 
 -#if ARCH_AARCH64

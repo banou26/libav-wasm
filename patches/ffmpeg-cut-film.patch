@@ -13,7 +13,7 @@ Still the case in FFmpeg 9.1.
 
 --- a/libavformat/demux.c
 +++ b/libavformat/demux.c
-@@ -576,7 +576,7 @@
+@@ -612,7 +612,7 @@
                 "Packet corrupt (stream = %d, dts = %s)%s.\n",
                 pkt->stream_index, av_ts2str(pkt->dts),
                 s->flags & AVFMT_FLAG_DISCARD_CORRUPT ? ", dropping it" : "");
@@ -24,7 +24,7 @@ Still the case in FFmpeg 9.1.
          }
 --- a/libavformat/mpegts.c
 +++ b/libavformat/mpegts.c
-@@ -31,6 +31,7 @@
+@@ -32,6 +32,7 @@
  #include "libavutil/opt.h"
  #include "libavutil/avassert.h"
  #include "libavutil/dovi_meta.h"
@@ -32,7 +32,7 @@ Still the case in FFmpeg 9.1.
  #include "libavcodec/bytestream.h"
  #include "libavcodec/defs.h"
  #include "libavcodec/get_bits.h"
-@@ -154,6 +155,8 @@
+@@ -178,6 +179,8 @@
      AVPacket *pkt;
      /** to detect seek */
      int64_t last_pos;
@@ -41,7 +41,7 @@ Still the case in FFmpeg 9.1.
  
      int skip_changes;
      int skip_clear;
-@@ -262,6 +265,8 @@
+@@ -287,6 +290,8 @@
      /* used to get the format */
      int data_index;
      int flags; /**< copied to the AVPacket flags */
@@ -50,7 +50,7 @@ Still the case in FFmpeg 9.1.
      int PES_packet_length;
      int pes_header_size;
      int extended_stream_id;
-@@ -998,6 +1003,7 @@
+@@ -1066,6 +1071,7 @@
      pes->dts        = AV_NOPTS_VALUE;
      pes->data_index = 0;
      pes->flags      = 0;
@@ -58,7 +58,7 @@ Still the case in FFmpeg 9.1.
      av_buffer_unref(&pes->buffer);
  }
  
-@@ -1389,6 +1395,7 @@
+@@ -1510,6 +1516,7 @@
                      ret = new_pes_packet(pes, ts->pkt);
                      if (ret < 0)
                          return ret;
@@ -66,7 +66,7 @@ Still the case in FFmpeg 9.1.
                      pes->PES_packet_length = 0;
                      max_packet_size = ts->max_packet_size;
                      ts->stop_parse = 1;
-@@ -2890,6 +2897,11 @@
+@@ -3353,6 +3360,11 @@
          int ret;
          // Note: The position here points actually behind the current packet.
          if (tss->type == MPEGTS_PES) {
@@ -78,7 +78,7 @@ Still the case in FFmpeg 9.1.
              if ((ret = tss->u.pes_filter.pes_cb(tss, p, p_end - p, is_start,
                                                  pos - ts->raw_packet_size)) < 0)
                  return ret;
-@@ -3271,6 +3283,14 @@
+@@ -3743,6 +3755,14 @@
              if (ts->pids[i] && ts->pids[i]->type == MPEGTS_PES) {
                  PESContext *pes = ts->pids[i]->u.pes_filter.opaque;
                  if (pes->state == MPEGTS_PAYLOAD && pes->data_index > 0) {
@@ -95,7 +95,7 @@ Still the case in FFmpeg 9.1.
                          return ret;
 --- a/libavcodec/aac_ac3_parser.c
 +++ b/libavcodec/aac_ac3_parser.c
-@@ -75,6 +75,12 @@
+@@ -77,6 +77,12 @@
              }
          }
  

@@ -5,7 +5,7 @@ entry. Still the case in FFmpeg 9.1.
 
 --- a/libavformat/matroskadec.c
 +++ b/libavformat/matroskadec.c
-@@ -4371,6 +4371,11 @@
+@@ -4583,6 +4583,11 @@
              matroska_clear_queue(matroska);
              if (matroska_parse_cluster(matroska) < 0)
                  break;

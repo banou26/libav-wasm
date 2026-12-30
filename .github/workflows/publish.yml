@@ -86,7 +86,7 @@ jobs:
           fi
 
       # what `npm run build` does, without building the toolchain again
-      - run: docker compose run --rm libav-wasm make -j2 && npm run bundle
+      - run: docker compose run --rm libav-wasm make -j2 all check-muxer && npm run bundle
 
       # Both wasm builds, because the worker picks between them on WebAssembly.Suspending and the
       # Asyncify one is what every Safari user gets.

@@ -4,7 +4,7 @@ first picture now. Still the case in FFmpeg 9.1.
 
 --- a/libavformat/avidec.c
 +++ b/libavformat/avidec.c
-@@ -1886,6 +1886,8 @@
+@@ -1921,6 +1921,8 @@
          timestamp *= FFMAX(ast->sample_size, 1);
  
      index = av_index_search_timestamp(st, timestamp, flags);
@@ -15,7 +15,7 @@ first picture now. Still the case in FFmpeg 9.1.
              av_log(s, AV_LOG_DEBUG, "Failed to find timestamp %"PRId64 " in index %"PRId64 " .. %"PRId64 "\n",
 --- a/libavformat/mov.c
 +++ b/libavformat/mov.c
-@@ -10751,7 +10751,8 @@
+@@ -13406,7 +13406,8 @@
      for (;;) {
          sample = av_index_search_timestamp(st, timestamp, flags);
          av_log(s, AV_LOG_TRACE, "stream %d, timestamp %"PRId64", sample %d\n", st->index, timestamp, sample);

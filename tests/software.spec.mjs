@@ -143,16 +143,17 @@ for (const [name, codec, depth, chroma, count] of [
   })
 }
 
-test('10-bit H.264 motion compensation matches every pixel of the native decoder', { tag: '@both' }, async ({ page }) => {
-  const name = 'hi10-motion.mkv'
-  const { stdout } = await promisify(execFile)('ffmpeg', [
-    '-v', 'error', '-cpuflags', '0', '-i', join(FIXTURE_DIR, name), '-map', '0:v', '-f', 'framehash', '-hash', 'sha256', '-',
-  ])
-  const expected = stdout.split('\n').filter(line => /^\d/.test(line)).map(line => line.split(', ').at(-1))
-  expect(expected).toHaveLength(36)
-  const { pictures } = await page.evaluate(name => window.harness.follow(name, {}), name)
-  expect(pictures.map(({ sha256 }) => sha256)).toEqual(expected)
-})
+for (const name of ['hi10-motion.mkv', 'hevc8-motion.mkv', 'hevc10-motion.mkv']) {
+  test(`motion and filtering match every pixel of the native decoder (${name})`, { tag: '@both' }, async ({ page }) => {
+    const { stdout } = await promisify(execFile)('ffmpeg', [
+      '-v', 'error', '-cpuflags', '0', '-i', join(FIXTURE_DIR, name), '-map', '0:v', '-f', 'framehash', '-hash', 'sha256', '-',
+    ])
+    const expected = stdout.split('\n').filter(line => /^\d/.test(line)).map(line => line.split(', ').at(-1))
+    expect(expected).toHaveLength(36)
+    const { pictures } = await page.evaluate(name => window.harness.follow(name, {}), name)
+    expect(pictures.map(({ sha256 }) => sha256)).toEqual(expected)
+  })
+}
 
 test('older films, those of film editing and those without loss come out as ffmpeg decodes them', async ({ page }) => {
   const asTheyAre = ['rv10.rm', 'rv20.rm', 'ffv1.mkv', 'ffvhuff.avi', 'huffyuv.avi', 'magicyuv.avi', 'utvideo.avi', 'cfhd.mov', 'dnxhd.mov', 'prores.mov']
@@ -201,6 +202,34 @@ for (const [name, picture] of [
     }, name)).toEqual({ chromaSubsampling: '444', ...picture })
   })
 }
+
+test('planar RGB uses full-range BT.709 across the entire row, including the scalar tail', { tag: '@both' }, async ({ page }) => {
+  const name = 'rgb-screen.mkv'
+  const { stdout: rgb } = await promisify(execFile)('ffmpeg', [
+    '-v', 'error', '-i', join(FIXTURE_DIR, name), '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+  ], { encoding: 'buffer' })
+  const actual = await page.evaluate(async name => {
+    const film = await window.harness.software(name)
+    try {
+      await film.init()
+      const { frames: [f] } = await film.readVideo()
+      return { width: f.width, height: f.height, y: [...f.y], u: [...f.u], v: [...f.v] }
+    } finally { await film.destroy() }
+  }, name)
+  expect(actual.width).toBe(66)
+  const pixels = actual.width * actual.height
+  expect(rgb.length).toBe(pixels * 3)
+  let worst = 0
+  for (let i = 0; i < pixels; ++i) {
+    const r = rgb[i * 3], g = rgb[i * 3 + 1], b = rgb[i * 3 + 2]
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    const u = Math.min(255, 128 + (b - y) / (2 * (1 - 0.0722)))
+    const v = Math.min(255, 128 + (r - y) / (2 * (1 - 0.2126)))
+    worst = Math.max(worst, Math.abs(actual.y[i] - y), Math.abs(actual.u[i] - u), Math.abs(actual.v[i] - v))
+  }
+  // Rounding to a byte costs up to 0.5 and the fixed-point coefficients less than 0.003.
+  expect(worst).toBeLessThan(0.503)
+})
 
 test('a picture has none of the columns that the film cuts off at its left', async ({ page }) => {
   const picture = await page.evaluate(async () => {

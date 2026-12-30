@@ -46,7 +46,7 @@ and mpv picks it: the first flagged default, else the first. Still the case in F
      CHILD_OF(matroska_segment)
  };
  
-@@ -1846,6 +1851,19 @@
+@@ -1871,6 +1876,19 @@
      ff_metadata_conv(metadata, NULL, ff_mkv_metadata_conv);
  }
  
@@ -66,7 +66,7 @@ and mpv picks it: the first flagged default, else the first. Still the case in F
  static void matroska_convert_tags(AVFormatContext *s)
  {
      MatroskaDemuxContext *matroska = s->priv_data;
-@@ -1871,9 +1889,10 @@
+@@ -1896,9 +1914,10 @@
                         i, tags[i].target.attachuid);
              }
          } else if (tags[i].target.chapteruid) {
@@ -79,7 +79,7 @@ and mpv picks it: the first flagged default, else the first. Still the case in F
                  if (chapter[j].uid == tags[i].target.chapteruid &&
                      chapter[j].chapter) {
                      matroska_convert_tag(s, &tags[i].tag,
-@@ -3299,7 +3318,7 @@
+@@ -3459,7 +3478,7 @@
      FFFormatContext *const si = ffformatcontext(s);
      MatroskaDemuxContext *matroska = s->priv_data;
      EbmlList *attachments_list = &matroska->attachments;
@@ -88,7 +88,7 @@ and mpv picks it: the first flagged default, else the first. Still the case in F
      MatroskaAttachment *attachments;
      MatroskaChapter *chapters;
      uint64_t max_start = 0;
-@@ -3427,6 +3446,7 @@
+@@ -3588,6 +3607,7 @@
          }
      }
  

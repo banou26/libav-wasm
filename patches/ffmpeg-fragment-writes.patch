@@ -1,36 +1,230 @@
-In this muxer a track's mdat is already in memory. Write its packets straight into the dynamic
-buffer instead of copying them through 1 KB of AVIO scratch space. Once moof is complete, send
-the whole payload to the output callback. Only that write is direct on the non-seekable output.
-The next moof needs buffering again so the muxer can go back to fill in its box sizes.
+For the non-seekable MP4 output, keep references to large verbatim video packets until
+the fragment is written. Each keeps its place among the smaller or rewritten packets
+that go through the normal track buffer. Include both in sample offsets and mdat sizes.
 
-Keep ordinary track buffers across fragments. Release the buffer after an unusually large
-fragment so a single high bitrate section does not keep it for the rest of the film.
+Write directly into and out of the track buffer. The first direct write to the output
+flushes the completed moof and mdat header. Go back to buffered mode afterwards so
+the muxer can fill in the next box sizes. Retain a track buffer up to 16 MiB.
 
+A seek reuses the initialization segment. Skip regenerating both header boxes and
+assign the track IDs even when a short audio stream has no packets left.
+
+--- a/libavformat/movenc.h
++++ b/libavformat/movenc.h
+@@ -91,6 +91,11 @@
+     uint32_t   *id; ///< trackID of the referenced track
+ } MovTag;
+
++typedef struct MOVPayload {
++    AVBufferRef *ref;
++    int offset;
++} MOVPayload;
++
+ typedef struct MOVTrack {
+     int         mode;
+     int         entry_version;
+@@ -156,6 +161,10 @@
+     HintSampleQueue sample_queue;
+     AVPacket *cover_image;
+
++    MOVPayload *payloads;
++    unsigned payload_capacity;
++    unsigned nb_payloads;
++    int64_t payload_bytes;
+     AVIOContext *mdat_buf;
+     int64_t     data_offset;
+     int         frag_discont;
+@@ -227,6 +236,7 @@
+     int iods_video_profile;
+     int iods_audio_profile;
+
++    int reuse_init;
+     int moov_written;
+     int fragments;
+     int max_fragment_duration;
 --- a/libavformat/movenc.c
 +++ b/libavformat/movenc.c
-@@ -6434,6 +6434,20 @@
-         if (!mov->frag_interleave) {
+@@ -119,6 +119,7 @@
+     { "mov_gamma", "gamma value for gama atom", offsetof(MOVMuxContext, gamma), AV_OPT_TYPE_FLOAT, {.dbl = 0.0 }, 0.0, 10, AV_OPT_FLAG_ENCODING_PARAM},
+     { "movie_timescale", "set movie timescale", offsetof(MOVMuxContext, movie_timescale), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, AV_OPT_FLAG_ENCODING_PARAM},
+     FF_RTP_FLAG_OPTS(MOVMuxContext, rtp_flags),
++    { "reuse_init", "Continue a fragmented MP4 after its initialization segment", offsetof(MOVMuxContext, reuse_init), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, AV_OPT_FLAG_ENCODING_PARAM },
+     { "skip_iods", "Skip writing iods atom.", offsetof(MOVMuxContext, iods_skip), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, AV_OPT_FLAG_ENCODING_PARAM},
+     { "use_editlist", "use edit list", offsetof(MOVMuxContext, use_editlist), AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, AV_OPT_FLAG_ENCODING_PARAM},
+     { "use_stream_ids_as_track_ids", "use stream ids as track ids", offsetof(MOVMuxContext, use_stream_ids_as_track_ids), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, AV_OPT_FLAG_ENCODING_PARAM},
+@@ -6822,6 +6823,23 @@
+     return 0;
+ }
+
++static void mov_release_payloads(MOVTrack *track)
++{
++    for (unsigned i = 0; i < track->nb_payloads; i++)
++        av_buffer_unref(&track->payloads[i].ref);
++    track->nb_payloads = 0;
++    track->payload_bytes = 0;
++}
++
++static int mov_fail_fragment(AVFormatContext *s, int error)
++{
++    MOVMuxContext *mov = s->priv_data;
++    for (int i = 0; i < mov->nb_tracks; i++)
++        mov_release_payloads(&mov->tracks[i]);
++    s->pb->error = error;
++    return error;
++}
++
+ static int mov_flush_fragment(AVFormatContext *s, int force)
+ {
+     MOVMuxContext *mov = s->priv_data;
+@@ -6832,6 +6850,9 @@
+
+     if (!(mov->flags & FF_MOV_FLAG_FRAGMENT))
+         return 0;
++
++    if (s->pb->error < 0)
++        return mov_fail_fragment(s, s->pb->error);
+
+     // Check if we have any tracks that require squashing.
+     // In that case, we'll have to write the packet here.
+@@ -6867,6 +6888,13 @@
+
+     for (i = 0; i < mov->nb_tracks; i++) {
+         MOVTrack *track = &mov->tracks[i];
++        /* Include any last buffered NAL length. A failed track write must
++         * stop the entire fragment before moof advertises its samples. */
++        if (track->mdat_buf && track->mdat_buf->direct) {
++            avio_flush(track->mdat_buf);
++            if (track->mdat_buf->error < 0)
++                return mov_fail_fragment(s, track->mdat_buf->error);
++        }
+         if (track->entry <= 1)
+             continue;
+         // Sample durations are calculated as the diff of dts values,
+@@ -6905,15 +6933,18 @@
+             return 0;
+
+         moov_size = get_moov_size(s);
++        if (moov_size < 0)
++            return mov_fail_fragment(s, moov_size);
+         for (i = 0; i < mov->nb_tracks; i++)
+             mov->tracks[i].data_offset = pos + moov_size + 8;
+
+         avio_write_marker(s->pb, AV_NOPTS_VALUE, AVIO_DATA_MARKER_HEADER);
+         if (mov->flags & FF_MOV_FLAG_DELAY_MOOV &&
+-            !(mov->flags & FF_MOV_FLAG_HYBRID_FRAGMENTED))
+-            mov_write_identification(s->pb, s);
++            !(mov->flags & FF_MOV_FLAG_HYBRID_FRAGMENTED) &&
++            (ret = mov_write_identification(s->pb, s)) < 0)
++            return mov_fail_fragment(s, ret);
+         if ((ret = mov_write_moov_tag(s->pb, mov, s)) < 0)
+-            return ret;
++            return mov_fail_fragment(s, ret);
+
+         if (mov->flags & FF_MOV_FLAG_DELAY_MOOV) {
+             if (mov->flags & FF_MOV_FLAG_GLOBAL_SIDX)
+@@ -6972,7 +7003,7 @@
+         if (!track->entry)
+             continue;
+         if (track->mdat_buf)
+-            mdat_size += avio_tell(track->mdat_buf);
++            mdat_size += avio_tell(track->mdat_buf) + track->payload_bytes;
+         if (first_track < 0)
+             first_track = i;
+     }
+@@ -7001,7 +7032,9 @@
+         if (write_moof) {
+             avio_write_marker(s->pb, AV_NOPTS_VALUE, AVIO_DATA_MARKER_FLUSH_POINT);
+
+-            mov_write_moof_tag(s->pb, mov, moof_tracks, mdat_size);
++            ret = mov_write_moof_tag(s->pb, mov, moof_tracks, mdat_size);
++            if (ret < 0)
++                return mov_fail_fragment(s, ret);
+             mov->fragments++;
+
+             if (track->cenc.aes_ctr)
+@@ -7017,8 +7050,25 @@
              if (!track->mdat_buf)
                  continue;
+             buf_size = avio_get_dyn_buf(track->mdat_buf, &buf);
+-            avio_write(s->pb, buf, buf_size);
+-            ffio_reset_dyn_buf(track->mdat_buf);
 +            if (s->pb->write_data_type && !s->pb->seekable) {
-+                int direct = s->pb->direct;
-+                buf_size = avio_get_dyn_buf(track->mdat_buf, &buf);
-+                if (track->mdat_buf->error < 0)
-+                    return track->mdat_buf->error;
++                int direct = s->pb->direct, offset = 0;
 +                s->pb->direct = 1;
-+                avio_write(s->pb, buf, buf_size);
++                for (unsigned j = 0; j < track->nb_payloads; j++) {
++                    const MOVPayload *p = &track->payloads[j];
++                    avio_write(s->pb, buf + offset, p->offset - offset);
++                    avio_write(s->pb, p->ref->data, p->ref->size);
++                    offset = p->offset;
++                }
++                avio_write(s->pb, buf + offset, buf_size - offset);
 +                s->pb->direct = direct;
-+                if (buf_size <= 16 * 1024 * 1024)
-+                    ffio_reset_dyn_buf(track->mdat_buf);
-+                else
-+                    ffio_free_dyn_buf(&track->mdat_buf);
-+                continue;
++                mov_release_payloads(track);
++            } else {
++                avio_write(s->pb, buf, buf_size);
 +            }
-             buf_size = avio_close_dyn_buf(track->mdat_buf, &buf);
-             track->mdat_buf = NULL;
++            if (buf_size <= 16 * 1024 * 1024)
++                ffio_reset_dyn_buf(track->mdat_buf);
++            else
++                ffio_free_dyn_buf(&track->mdat_buf);
          } else {
-@@ -6545,6 +6559,8 @@
-                     return ret;
+             if (!mov->mdat_buf)
+                 continue;
+@@ -7125,6 +7175,33 @@
+     return 1;
+ }
+
++/* Only the branch that writes the packet unchanged may retain it. The offset
++ * is in the copied data alone, so unreferenced packets and changes of sample
++ * description can still use the usual buffer in the same fragment. */
++static int mov_keep_payload(MOVTrack *trk, const AVPacket *pkt, int64_t offset)
++{
++    MOVPayload *items;
++    AVBufferRef *ref;
++
++    /* Keep tiny writes together and avoid pinning large backing buffers. */
++    if (!pkt->buf || pkt->size < 2048 || pkt->buf->size > 2U * pkt->size ||
++        trk->nb_payloads >= 4096 || offset < 0 || offset > INT_MAX)
++        return 0;
++    items = av_fast_realloc(trk->payloads, &trk->payload_capacity,
++                            (trk->nb_payloads + 1) * sizeof(*items));
++    if (!items)
++        return 0;
++    trk->payloads = items;
++    ref = av_buffer_ref(pkt->buf);
++    if (!ref)
++        return 0;
++    ref->data = pkt->data;
++    ref->size = pkt->size;
++    items[trk->nb_payloads++] = (MOVPayload){ ref, offset };
++    trk->payload_bytes += pkt->size;
++    return 1;
++}
++
+ int ff_mov_write_packet(AVFormatContext *s, AVPacket *pkt)
+ {
+     MOVMuxContext *mov = s->priv_data;
+@@ -7134,10 +7211,13 @@
+     AVProducerReferenceTime *prft;
+     unsigned int samples_in_chunk = 0;
+     int64_t duration;
+-    int size = pkt->size, ret = 0, offset = 0;
++    int size = pkt->size, ret = 0, offset = 0, defer_payload = 0;
++    int64_t payload_pos;
+     size_t prft_size;
+     uint8_t *reformatted_data = NULL;
+
++    if (pb->error < 0)
++        return pb->error;
+     if (pkt->stream_index < s->nb_streams)
+         trk = s->streams[pkt->stream_index]->priv_data;
+     else // Timecode or chapter
+@@ -7166,9 +7246,11 @@
+
+             if (!trk->mdat_buf) {
+                 if ((ret = avio_open_dyn_buf(&trk->mdat_buf)) < 0)
+-                    return ret;
++                    return mov_fail_fragment(s, ret);
              }
              pb = trk->mdat_buf;
 +            if (s->pb->write_data_type && !s->pb->seekable)
@@ -38,3 +232,106 @@ fragment so a single high bitrate section does not keep it for the rest of the f
          } else {
              if (!mov->mdat_buf) {
                  if ((ret = avio_open_dyn_buf(&mov->mdat_buf)) < 0)
+@@ -7423,6 +7505,11 @@
+             if (ret) {
+                 goto err;
+             }
++        } else if (pb == trk->mdat_buf && pb->direct && par->codec_type == AVMEDIA_TYPE_VIDEO &&
++                   (mov->flags & FF_MOV_FLAG_FRAGMENT) && !mov->frag_interleave &&
++                   !(mov->flags & (FF_MOV_FLAG_SEPARATE_MOOF | FF_MOV_FLAG_HYBRID_FRAGMENTED))) {
++            /* Retain the packet only after its sample entry has been validated. */
++            defer_payload = 1;
+         } else {
+             avio_write(pb, pkt->data, size);
+         }
+@@ -7432,14 +7519,15 @@
+         unsigned new_capacity = trk->entry + MOV_INDEX_CLUSTER_SIZE;
+         void *cluster = av_realloc_array(trk->cluster, new_capacity, sizeof(*trk->cluster));
+         if (!cluster) {
+-            ret = AVERROR(ENOMEM);
++            ret = mov_fail_fragment(s, AVERROR(ENOMEM));
+             goto err;
+         }
+         trk->cluster          = cluster;
+         trk->cluster_capacity = new_capacity;
+     }
+
+-    trk->cluster[trk->entry].pos              = avio_tell(pb) - size;
++    payload_pos = avio_tell(pb) - (defer_payload ? 0 : size);
++    trk->cluster[trk->entry].pos              = payload_pos + trk->payload_bytes;
+     trk->cluster[trk->entry].stsd_index       = trk->last_stsd_index;
+     trk->cluster[trk->entry].samples_in_chunk = samples_in_chunk;
+     trk->cluster[trk->entry].chunkNum         = 0;
+@@ -7567,6 +7655,8 @@
+     else
+         memset(&trk->cluster[trk->entry].prft, 0, sizeof(AVProducerReferenceTime));
+
++    if (defer_payload && !mov_keep_payload(trk, pkt, payload_pos))
++        avio_write(pb, pkt->data, size);
+     trk->entry++;
+     trk->sample_count += samples_in_chunk;
+     mov->mdat_size    += size;
+@@ -7778,8 +7868,8 @@
+     MOVTrack *trk;
+
+     if (!pkt) {
+-        mov_flush_fragment(s, 1);
+-        return 1;
++        int ret = mov_flush_fragment(s, 1);
++        return ret < 0 ? ret : 1;
+     }
+
+     if (s->streams[pkt->stream_index]->codecpar->codec_id == AV_CODEC_ID_TIMED_ID3) {
+@@ -8147,6 +8237,8 @@
+             ff_mov_close_hinting(track);
+         else if (track->tag == MKTAG('t','m','c','d') && mov->nb_meta_tmcd)
+             av_freep(&track->par);
++        mov_release_payloads(track);
++        av_freep(&track->payloads);
+         av_freep(&track->cluster);
+         av_freep(&track->cluster_written);
+         av_freep(&track->frag_info);
+@@ -9022,6 +9114,21 @@
+         }
+     }
+
++    /* The player retains its init segment on a seek. Rebuilding a discarded
++     * moov would require another AC-3 packet even past the end of that track.
++     * Assign the same track IDs that mov_write_moov_tag would have assigned. */
++    if (mov->reuse_init) {
++        const int required = FF_MOV_FLAG_FRAGMENT | FF_MOV_FLAG_EMPTY_MOOV |
++                             FF_MOV_FLAG_FRAG_CUSTOM | FF_MOV_FLAG_DEFAULT_BASE_MOOF;
++        if (mov->mode != MODE_MP4 || (mov->flags & required) != required ||
++            mov->nb_tracks != mov->nb_streams || s->nb_chapters ||
++            (mov->flags & (FF_MOV_FLAG_GLOBAL_SIDX | FF_MOV_FLAG_HYBRID_FRAGMENTED)))
++            return AVERROR(EINVAL);
++        mov_setup_track_ids(mov, s);
++        mov->moov_written = 1;
++        return 0;
++    }
++
+     if (!(mov->flags & FF_MOV_FLAG_DELAY_MOOV) ||
+         (mov->flags & FF_MOV_FLAG_HYBRID_FRAGMENTED)) {
+         if ((ret = mov_write_identification(pb, s)) < 0)
+@@ -9132,8 +9239,10 @@
+
+     if ((ret = ffio_open_null_buf(&moov_buf)) < 0)
+         return ret;
+-    if ((ret = mov_write_moov_tag(moov_buf, mov, s)) < 0)
++    if ((ret = mov_write_moov_tag(moov_buf, mov, s)) < 0) {
++        ffio_close_null_buf(moov_buf);
+         return ret;
++    }
+     return ffio_close_null_buf(moov_buf);
+ }
+
+@@ -9350,7 +9459,8 @@
+
+         res = 0;
+     } else {
+-        mov_auto_flush_fragment(s, 1);
++        if ((res = mov_auto_flush_fragment(s, 1)) < 0)
++            return res;
+         for (i = 0; i < mov->nb_tracks; i++)
+            mov->tracks[i].data_offset = 0;
+         if (mov->flags & FF_MOV_FLAG_GLOBAL_SIDX) {

@@ -6,6 +6,7 @@ import WASMModule from 'libav'
 import WASMModuleJSPI from 'libav-jspi'
 import { attachmentsAt } from '../attachments'
 import { ranges } from './ranges'
+import { serveStream } from './stream'
 import { convertsColors, pictureColors, sdrImageMapper } from '../sdr'
 
 /** FFmpeg colour names (including "unknown" for unspecified values) and visible pixel dimensions. */
@@ -74,7 +75,8 @@ export type ReadVideoResult = {
 }
 
 type FrameInfo = Omit<DecodedVideoFrame, 'y' | 'u' | 'v' | 'yStride' | 'uStride' | 'vStride'>
-type FrameBuffers = Omit<DecodedVideoFrame, 'y' | 'u' | 'v'> & { y: ArrayBuffer, u: ArrayBuffer, v: ArrayBuffer }
+type FrameBuffers = Omit<DecodedVideoFrame, 'y' | 'u' | 'v'> & Record<'y' | 'u' | 'v', Uint8Array<ArrayBuffer>>
+export type VideoBatch = Omit<ReadVideoResult, 'frames'> & { frames: FrameBuffers[] }
 type EmitFrame = (info: FrameInfo, y: number, u: number, v: number, ys: number, us: number, vs: number) => boolean
 
 // AV_DISPOSITION_* of FFmpeg, and the two it has for a description
@@ -139,8 +141,8 @@ export interface ThumbnailInitResult {
   videoInfo: VideoInfo
   duration: number
   videoMimeType: string
-  videoExtradata: WASMBytes
-  indexes: WASMBytes
+  videoExtradata: Uint8Array<ArrayBuffer>
+  indexes: Uint8Array<ArrayBuffer>
 }
 
 /** `data` is tightly packed RGBA at width * height * 4, the exact shape an ImageData takes */
@@ -194,10 +196,7 @@ export type RemuxerInstanceOptions = {
   audioCodecs?: string[]
 }
 
-export type ReadFunction = (offset: number, size: number) => Promise<{
-  resolved: ArrayBuffer
-  rejected: boolean
-}>
+export type ReadFunction = (offset: number, size: number) => Promise<ArrayBuffer | null>
 
 type WASMReadFunction = (offset: number, size: number) => Promise<{
   resolved: Uint8Array
@@ -217,7 +216,7 @@ type WasmChunk = {
   clampedAudioDts: number
   clampedVideoDts: number
 }
-type Chunk = Omit<WasmChunk, 'data' | 'subtitles'> & { data: ArrayBuffer, subtitles: SubtitleFragment[] }
+export type Chunk = Omit<WasmChunk, 'data' | 'subtitles'> & { data: ArrayBuffer, subtitles: SubtitleFragment[] }
 
 export interface RemuxerInstance {
   init: (read: WASMReadFunction) => Promise<{
@@ -226,7 +225,7 @@ export interface RemuxerInstance {
     subtitles: WASMVector<RemuxerInstanceSubtitleFragment>
     audioStreams: WASMVector<RemuxerInstanceAudioStream>
     audioStreamIndex: number
-    indexes: WASMBytes
+    indexes: Uint8Array<ArrayBuffer>
     chapters: WASMVector<Chapter>
     info: {
       input: {
@@ -244,7 +243,7 @@ export interface RemuxerInstance {
         videoMimeType: string
       }
     }
-    videoExtradata: WASMBytes
+    videoExtradata: Uint8Array<ArrayBuffer>
     hasAudio: boolean
     videoInfo?: VideoInfo
     timestampOffset: number
@@ -352,16 +351,6 @@ const makeModule = (publicPath: string) =>
     printErr: (text: string) => text.includes('Read error at pos') ? undefined : console.error(text),
   }) as Promise<EmscriptenModule & { Remuxer: new(options: RemuxerInstanceOptions) => RemuxerInstance }>
 
-type WASMBytes = { bytes: () => Uint8Array<ArrayBuffer>, delete: () => void }
-
-const copyBytes = (vector: WASMBytes) => {
-  try {
-    return vector.bytes().buffer
-  } finally {
-    vector.delete()
-  }
-}
-
 type WASMVector<T> = {
   size: () => number
   get: (index: number) => T
@@ -393,7 +382,7 @@ const takeSubtitles = ({ subtitles, cancelled }: WasmChunk) => {
 const takeChunk = (chunk: WasmChunk) => ({
   ...chunk,
   subtitles: takeSubtitles(chunk),
-  data: transfer(chunk.data.buffer),
+  data: chunk.data.buffer,
 })
 
 /**
@@ -461,10 +450,10 @@ const makeThumbnail = (info: VideoInfo) => {
 
 const resolvers = {
   makeRemuxer: async (
-    { publicPath, length, bufferSize, audioStreamIndex, audioCodecs, video, read: source }:
+    { publicPath, length, bufferSize, audioStreamIndex, audioCodecs, video, port }:
     {
       publicPath: string
-      read: ReadFunction
+      port: MessagePort
       video: 'passthrough' | 'software' | 'none'
       length: number
       bufferSize: number
@@ -481,7 +470,7 @@ const resolvers = {
     const remuxer = {
       initThumbnail: async (read) => {
         const { videoExtradata, indexes, ...result } = await _remuxer.initThumbnail(read)
-        return { ...result, videoExtradata: copyBytes(videoExtradata), indexes: transfer(copyBytes(indexes)) }
+        return { ...result, videoExtradata: videoExtradata.buffer, indexes: transfer(indexes.buffer) }
       },
       readLines: (read, from, to) => Promise.resolve(_remuxer.readLines(read, from, to)).then(takeSubtitles),
       init: (read) => Promise.resolve(_remuxer.init(read)).then(init => {
@@ -492,8 +481,8 @@ const resolvers = {
           attachments: [],
           hasAttachments: pos >= 0,
           data: transfer(data.buffer),
-          videoExtradata: copyBytes(videoExtradata),
-          indexes: transfer(copyBytes(indexes)),
+          videoExtradata: videoExtradata.buffer,
+          indexes: transfer(indexes.buffer),
           subtitles: vectorToArray(subtitles).map(({ isHeader, data, disposition, ...subtitle }) => ({
             ...subtitle,
             type: isHeader ? 'header' : 'dialogue',
@@ -520,6 +509,8 @@ const resolvers = {
       setAudioStreamIndex: (index) => _remuxer.setAudioStreamIndex(index)
     } as Remuxer
 
+    const source = serveStream(port, request =>
+      request.kind === 'read' ? remuxer.read(input) : readVideo(request.limits))
     const { input, seek, attachments } = ranges(source)
     let videoFrameResolve: ((value: VideoFrame) => void) | undefined
     let videoFrameReject: ((reason?: any) => void) | undefined
@@ -598,6 +589,37 @@ const resolvers = {
       return transfer(await (await canvas.convertToBlob()).arrayBuffer())
     }
 
+    const readVideo = async ({ maxFrames = 1, untilMs = Infinity, fromMs = -Infinity }: ReadVideoOptions): Promise<VideoBatch> => {
+      if (!Number.isSafeInteger(maxFrames) || maxFrames <= 0 || maxFrames > 0x7fffffff || [untilMs, fromMs].some(Number.isNaN))
+        throw new RangeError('Invalid video read limits')
+      const frames: FrameBuffers[] = []
+      let batchBytes = 0
+      const emit: EmitFrame = (info, y, u, v, ys, us, vs) => {
+        const bytes = info.bitDepth === 10 ? 2 : 1
+        const yStride = info.width * bytes
+        const uStride = info.chromaSubsampling === '444' ? yStride : Math.ceil(info.width / 2) * bytes
+        const rows = info.chromaSubsampling === '420' ? Math.ceil(info.height / 2) : info.height
+        const heap = module.HEAPU8
+        const plane = (ptr: number, stride: number, width: number, height: number) => {
+          if (stride === width) return heap.slice(ptr, ptr + width * height)
+          const out = new Uint8Array(width * height)
+          for (let row = 0; row < height; ++row, ptr += stride)
+            out.set(heap.subarray(ptr, ptr + width), row * width)
+          return out
+        }
+        frames.push({
+          ...info, yStride, uStride, vStride: uStride,
+          y: plane(y, ys, yStride, info.height),
+          u: plane(u, us, uStride, rows),
+          v: plane(v, vs, uStride, rows),
+        })
+        batchBytes += yStride * info.height + 2 * uStride * rows
+        return batchBytes >= 32 * 1024 * 1024
+      }
+      const result = await _remuxer.readVideo(input, maxFrames, untilMs, fromMs, emit)
+      return { ...result, frames }
+    }
+
     // Track selection may arrive while wasm is suspended in a range read.
     // Enter the module only when the serialized init or seek applies it.
     let pendingAudioIndex: number | undefined
@@ -610,6 +632,7 @@ const resolvers = {
     return {
       destroy: async () => {
         if (videoDecoder && videoDecoder.state !== 'closed') videoDecoder.close()
+        port.close()
         remuxer.destroy()
       },
       init: async () => {
@@ -631,40 +654,10 @@ const resolvers = {
         return initResult
       },
       readLines: (from: number, to: number) => remuxer.readLines(seek, from, to),
-      seek: (timestamp: number) => {
+      seek: async (timestamp: number) => {
         applyAudioIndex()
-        return remuxer.seek(seek, timestamp)
-      },
-      read: () => remuxer.read(input),
-      readVideo: async ({ maxFrames = 1, untilMs = Infinity, fromMs = -Infinity }: ReadVideoOptions) => {
-        if (!Number.isSafeInteger(maxFrames) || maxFrames <= 0 || maxFrames > 0x7fffffff || [untilMs, fromMs].some(Number.isNaN))
-          throw new RangeError('Invalid video read limits')
-        const frames: FrameBuffers[] = []
-        let batchBytes = 0
-        const emit: EmitFrame = (info, y, u, v, ys, us, vs) => {
-          const bytes = info.bitDepth === 10 ? 2 : 1
-          const yStride = info.width * bytes
-          const uStride = info.chromaSubsampling === '444' ? yStride : Math.ceil(info.width / 2) * bytes
-          const rows = info.chromaSubsampling === '420' ? Math.ceil(info.height / 2) : info.height
-          const heap = module.HEAPU8
-          const plane = (ptr: number, stride: number, width: number, height: number) => {
-            if (stride === width) return transfer(heap.slice(ptr, ptr + width * height).buffer)
-            const out = new Uint8Array(width * height)
-            for (let row = 0; row < height; ++row, ptr += stride)
-              out.set(heap.subarray(ptr, ptr + width), row * width)
-            return transfer(out.buffer)
-          }
-          frames.push({
-            ...info, yStride, uStride, vStride: uStride,
-            y: plane(y, ys, yStride, info.height),
-            u: plane(u, us, uStride, rows),
-            v: plane(v, vs, uStride, rows),
-          })
-          batchBytes += yStride * info.height + 2 * uStride * rows
-          return batchBytes >= 32 * 1024 * 1024
-        }
-        const result = await _remuxer.readVideo(input, maxFrames, untilMs, fromMs, emit)
-        return { ...result, frames }
+        const result = await remuxer.seek(seek, timestamp)
+        return { ...result, data: transfer(result.data) }
       },
       setAudioStreamIndex: async (index: number) => { pendingAudioIndex = index },
       readKeyframe: async (timestamp: number) => {

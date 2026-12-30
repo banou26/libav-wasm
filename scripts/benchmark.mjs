@@ -1,16 +1,22 @@
 import { strict as assert } from 'node:assert'
 import { resolve } from 'node:path'
-import { parseArgs } from 'node:util'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { chromium } from '@playwright/test'
 import config from '../playwright.config.mjs'
 import { startServer } from '../tests/server.mjs'
 
 const { values, positionals } = parseArgs({
-  options: { baseline: { type: 'string' }, runs: { type: 'string', default: '5' }, asyncify: { type: 'boolean' } },
+  options: {
+    baseline: { type: 'string' }, runs: { type: 'string', default: '5' }, asyncify: { type: 'boolean' },
+    'compare-versions': { type: 'boolean' }, 'buffer-size': { type: 'string' },
+  },
   allowPositionals: true,
 })
 const runs = Number(values.runs)
 assert(Number.isSafeInteger(runs) && runs > 0, 'Expected a positive number of runs')
+const bufferSize = values['buffer-size'] === undefined ? undefined : Number(values['buffer-size'])
+assert(bufferSize === undefined || Number.isSafeInteger(bufferSize) && bufferSize > 0, 'Expected a positive buffer size')
+assert(!values['compare-versions'] || values.baseline, '--compare-versions needs a baseline build')
 const cases = positionals.length ? positionals : [
   'init:bench/index.mp4', 'remux:bench/movie.mkv', 'remux:bench/h264.ts', 'remux:bench/hevc.ts',
   'seek:bench/h264.ts', 'audio:bench/surround.mka', 'video:bench/hi10.mkv', 'video:bench/hevc.mkv', 'cpu-preview:hevc-pq.mkv',
@@ -18,7 +24,7 @@ const cases = positionals.length ? positionals : [
 
 // The source is in memory before timing starts. Each read still has to make and transfer a fresh buffer.
 // Hash the output during a separate warmup pass, never in the timed loop.
-const measure = async ({ mode, asyncify, verify }) => {
+const measure = async ({ mode, asyncify, verify, bufferSize }) => {
   const { makeRemuxer, makeThumbnailer } = await import('/build/index.js')
   const file = window.input
   let reads = 0, bytes = 0, count = 0, output = 0
@@ -30,6 +36,7 @@ const measure = async ({ mode, asyncify, verify }) => {
   const open = preview ? makeThumbnailer : makeRemuxer
   const session = await open({
     length: file.byteLength,
+    bufferSize,
     read: async (offset, size) => {
       const part = file.slice(offset, offset + size)
       reads++
@@ -52,6 +59,7 @@ const measure = async ({ mode, asyncify, verify }) => {
       await check(init.videoExtradata)
       await check(new TextEncoder().encode(JSON.stringify(init.indexes)))
     }
+    const header = verify ? hashes.splice(0) : undefined
     if (mode === 'init') count = init.indexes.length
     else if (mode === 'seek' || preview) {
       const duration = init.videoInfo.duration
@@ -86,7 +94,7 @@ const measure = async ({ mode, asyncify, verify }) => {
       }
     }
     if (mode !== 'init' && (!count || !output)) throw new Error('No output')
-    return { init: initialized - start, work: mode === 'init' ? 0 : performance.now() - initialized, reads, bytes, count, output, hashes }
+    return { init: initialized - start, work: mode === 'init' ? 0 : performance.now() - initialized, reads, bytes, count, output, header, hashes }
   } finally {
     await session.destroy()
   }
@@ -118,19 +126,27 @@ try {
         if (!response.ok) throw new Error(`Missing fixture ${file}`)
         window.input = await response.arrayBuffer()
       }, file)
-      const [wasm, { hashes }] = await Promise.all([
+      const [wasm, sample] = await Promise.all([
         build.page.waitForResponse(response => response.url().endsWith('.wasm')),
-        build.page.evaluate(measure, { mode, asyncify: values.asyncify, verify: true }),
+        build.page.evaluate(measure, { mode, asyncify: values.asyncify, verify: true, bufferSize }),
       ])
       const variant = values.asyncify ? 'libav.wasm' : 'libav-jspi.wasm'
       assert(wasm.url().endsWith('/' + variant), `Expected ${variant}, check browser support and --asyncify`)
-      if (expected) assert.deepEqual(hashes, expected, `Output differs for ${name}`)
-      expected = hashes
+      if (expected) {
+        assert.equal(sample.count, expected.count, `Different work count for ${name}`)
+        // New FFmpeg releases can change MP4 metadata or encoded AAC bytes. Report both
+        // separately so that a changed header never hides a difference in the media.
+        const headerMatches = isDeepStrictEqual(sample.header, expected.header)
+        const mediaMatches = isDeepStrictEqual(sample.hashes, expected.hashes)
+        if (values['compare-versions']) console.log(JSON.stringify({ name, headerMatches, mediaMatches }))
+        else assert(headerMatches && mediaMatches, `Output differs for ${name} (header=${headerMatches}, media=${mediaMatches})`)
+      }
+      expected = sample
       build.results = []
     }
     for (let i = 0; i < runs; i++) {
       for (const build of i % 2 ? builds.toReversed() : builds)
-        build.results.push(await build.page.evaluate(measure, { mode, asyncify: values.asyncify }))
+        build.results.push(await build.page.evaluate(measure, { mode, asyncify: values.asyncify, bufferSize }))
     }
     for (const build of builds) {
       const { reads, bytes, count, output } = build.results[0]

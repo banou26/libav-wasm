@@ -10,7 +10,7 @@ DEBUG_FLAGS = -g -gsource-map --source-map-base http://localhost:1234/dist/ -s A
 # unwind: fill_buffer -> AVIOContext.read_packet -> Remuxer::avio_read -> val::await().
 #
 # Each name below is a place that calls a pointer which is never the JS read: av_vlog calls the log
-# callback, buffer_replace and ff_refstruct_unref call free callbacks, ff_get_buffer calls
+# callback, buffer_replace and av_refstruct_unref call free callbacks, ff_get_buffer calls
 # get_buffer2, __vfprintf_internal calls its output sink and ff_tx_init_subtx calls a transform's init.
 # The speed build inlines av_vlog and buffer_replace, so only list them with --enable-small.
 #
@@ -39,10 +39,11 @@ all: dist/libav.js dist/libav-jspi.js
 
 # a rebuilt image (a new patch in patches/) has to relink both builds, though src/main.cpp did not change
 PREFIX ?= /opt/ffmpeg
+FFMPEG_SOURCE ?= $(dir $(firstword $(wildcard /tmp/ffmpeg-*/configure)))
 FFMPEG_LIBS = $(wildcard $(PREFIX)/lib/*.a)
 SIMD := $(shell cat $(PREFIX)-simd)
 SMALL ?= $(shell grep -l '^CONFIG_SMALL=yes$$' /tmp/ffmpeg-*/ffbuild/config.mak 2>/dev/null)
-ASYNCIFY_REMOVE = '__vfprintf_internal','ff_refstruct_unref','ff_get_buffer','ff_tx_init_subtx'
+ASYNCIFY_REMOVE = '__vfprintf_internal','av_refstruct_unref','ff_get_buffer','ff_tx_init_subtx'
 ifneq ($(SMALL),)
 ASYNCIFY_REMOVE := 'av_vlog','buffer_replace',$(ASYNCIFY_REMOVE)
 endif
@@ -67,6 +68,16 @@ COMMON = --bind \
 	-lavcodec -lavformat -lswresample -lswscale -lavutil $(wildcard $(PREFIX)/lib/libdav1d.a) -lm
 
 SOURCES = src/main.cpp Makefile scripts/whole-vectors.mjs $(FFMPEG_LIBS)
+
+# Exercise the patched muxer in Wasm, including a write failure that the browser
+# API cannot inject. The toolchain image keeps the matching private FFmpeg headers.
+.PHONY: check-muxer
+check-muxer:
+	emcc -O1 $(SIMD) -I$(FFMPEG_SOURCE) -DHAVE_AV_CONFIG_H -D_GNU_SOURCE \
+		-s ENVIRONMENT=node -s USE_ZLIB=1 -s STACK_SIZE=4mb -s INITIAL_MEMORY=64mb \
+		tests/ffmpeg/muxer.c -L$(PREFIX)/lib -lavformat -lavcodec -lswresample -lswscale -lavutil -lm \
+		-o /tmp/check-muxer.js && \
+	node /tmp/check-muxer.js
 
 dist/libav.js: $(SOURCES)
 	mkdir -p dist && \

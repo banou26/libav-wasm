@@ -4,7 +4,7 @@ there on came too late. Still the case in FFmpeg 9.1.
 
 --- a/libavformat/avidec.c
 +++ b/libavformat/avidec.c
-@@ -68,6 +68,7 @@
+@@ -69,6 +69,7 @@
      AVBufferRef *sub_buffer;
  
      int64_t seek_pos;
@@ -12,7 +12,7 @@ there on came too late. Still the case in FFmpeg 9.1.
  } AVIStream;
  
  typedef struct AVIContext {
-@@ -1361,7 +1362,8 @@
+@@ -1375,7 +1376,8 @@
                          !(pkt->flags & AV_PKT_FLAG_KEY)) */
                      || st->discard >= AVDISCARD_ALL)) {
  
@@ -22,7 +22,7 @@ there on came too late. Still the case in FFmpeg 9.1.
                      avio_skip(pb, size);
                      goto start_sync;
                  }
-@@ -1971,6 +1972,7 @@
+@@ -1987,6 +1989,7 @@
          while (!avi->non_interleaved && index > 0 && sti2->index_entries[index-1].pos >= pos_min)
              index--;
          ast2->frame_offset = sti2->index_entries[index].timestamp;

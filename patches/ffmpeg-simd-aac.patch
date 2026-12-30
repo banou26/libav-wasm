@@ -1,0 +1,191 @@
+For FFmpeg 9.1 after ffmpeg-aac-retry.patch. Evaluate four scalefactors in parallel,
+preserving the earliest predecessor on ties. Alternate the two Viterbi cost rows.
+The NMR encoder visits each combination of band, window and scale only once per
+pass, so skip filling its per-pass cache and computing unused reconstruction energy.
+
+For the unsigned pair codebooks, score four magnitudes together. Keep both rounding
+steps of the scalar escape code and add the costs in the original order. Only the
+cost calculation changes. The bitstream writer uses the usual FFmpeg routines.
+
+--- a/libavcodec/aacencdsp.c
++++ b/libavcodec/aacencdsp.c
+@@ -25,4 +25,7 @@
+ #include "libavutil/macros.h"
+ #include "aacencdsp.h"
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+
+ static void abs_pow34_v(float *out, const float *in, const int size)
+@@ -59,5 +62,29 @@
+     const int dhi = FFUDIV(mdiff + base, step);
+
+-    for (int o = 0; o < n_cur; o++) {
++    int o = 0;
++
++#ifdef __wasm_simd128__
++    /* Four adjacent candidates on the fine grid share the complete set of
++     * predecessors when both extreme deltas are legal. Strict comparison
++     * keeps the earliest predecessor on ties, as in the scalar search. */
++    if (step == 1 && base - (n_prev - 1) >= -mdiff && base + n_cur - 1 <= mdiff) {
++        const v128_t inf = wasm_f32x4_splat(FLT_MAX);
++        for (; o + 4 <= n_cur; o += 4) {
++            const float *edge = lamsf + (base + mdiff + o);
++            v128_t bestc = inf, best = wasm_i32x4_splat(0);
++            for (int op = 0; op < n_prev; op++) {
++                v128_t cost = wasm_f32x4_add(wasm_f32x4_splat(dpp[op]), wasm_v128_load(edge - op));
++                v128_t lower = wasm_f32x4_lt(cost, bestc);
++                bestc = wasm_v128_bitselect(cost, bestc, lower);
++                best = wasm_v128_bitselect(wasm_i32x4_splat(op), best, lower);
++            }
++            wasm_v128_store(dp + o, wasm_v128_bitselect(inf, wasm_f32x4_add(wasm_v128_load(node + o), bestc),
++                                                        wasm_f32x4_eq(bestc, inf)));
++            best = wasm_i8x16_shuffle(best, best, 0,4,8,12, 0,0,0,0, 0,0,0,0, 0,0,0,0);
++            wasm_v128_store32_lane(bp + o, best, 0);
++        }
++    }
++#endif
++    for (; o < n_cur; o++) {
+         const int op_end = FFMIN(n_prev, o + dhi + 1);
+         const int edge   = base + o * step + mdiff;
+--- a/libavcodec/aaccoder_nmr.h
++++ b/libavcodec/aaccoder_nmr.h
+@@ -198,5 +198,6 @@
+                        float lo_l, float hi_l, int iters)
+ {
+-    float dp[NMR_NCAND], dpp[NMR_NCAND], node[NMR_NCAND];
++    float rows[2][NMR_NCAND], node[NMR_NCAND];
++    float *dp = rows[0], *dpp = rows[1];
+     float lamsf[2*SCALE_MAX_DIFF + 1];   /* lam*sfdiff bit cost, per lambda */
+     uint8_t bp[128][NMR_NCAND];
+@@ -217,5 +218,5 @@
+         for (int k = 1; k < nact; k++) {
+             int b = act[k], pb = act[k-1];
+-            memcpy(dpp, dp, sizeof(dp));
++            FFSWAP(float *, dp, dpp);
+             for (int o = 0; o < bnc[b]; o++)
+                 node[o] = nd[b][o] + lam * nb[b][o];
+@@ -268,7 +269,8 @@
+         for (int w2 = 0; w2 < sce->ics.group_len[w]; w2++) {
+             int bb;
+-            dist += quantize_band_cost_cached(s, w + w2, g, sce->coeffs + start + w2*128,
+-                                              s->scoefs + start + w2*128, sce->ics.swb_sizes[g],
+-                                              sf, cb, 1.0f, INFINITY, &bb, NULL, 0);
++            /* This pass visits each band and scalefactor just once. */
++            dist += quantize_band_cost(s, sce->coeffs + start + w2*128,
++                                       s->scoefs + start + w2*128, sce->ics.swb_sizes[g],
++                                       sf, cb, 1.0f, INFINITY, &bb, NULL);
+             btot += bb;
+         }
+@@ -527,5 +529,4 @@
+
+     s->aacdsp.abs_pow34(s->scoefs, sce->coeffs, 1024);
+-    ff_quantize_band_cost_cache_init(s);
+
+     /* TNS synthesis gain per band: the decoder re-amplifies residual-domain
+@@ -1009,7 +1010,6 @@
+             if (!t->nact)
+                 continue;
+-            /* the pow34 spectrum and the quantize cache are per-channel state */
++            /* the pow34 spectrum is per-channel state */
+             s->aacdsp.abs_pow34(s->scoefs, t->sce->coeffs, 1024);
+-            ff_quantize_band_cost_cache_init(s);
+             for (int b = 0; b < t->nbnd; b++) {
+                 int center = t->blo[b] + t->chosen[b]*cstep;
+--- a/libavcodec/aaccoder.c
++++ b/libavcodec/aaccoder.c
+@@ -65,8 +65,28 @@
+ static float esc_pow43[1 << 13];
+
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++/* Magnitudes 0..15 use the exact codebook constants. The next entries
++ * hold the 13-bit escapes, then a final entry for a clipped escape.
++ * Include the sign bit of every nonzero coefficient in its extra cost. */
++static struct { float magnitude; int bits; } esc_cost[16 + FF_ARRAY_ELEMS(esc_pow43) + 1];
++#endif
++
+ av_cold void ff_aac_coder_init_tables(void)
+ {
+     for (int c = 0; c < FF_ARRAY_ELEMS(esc_pow43); c++)
+         esc_pow43[c] = c * cbrtf(c);
++#ifdef __wasm_simd128__
++    for (int c = 0; c < 16; c++) {
++        esc_cost[c].magnitude = ff_aac_codebook_vectors[ESC_BT - 1][2 * c + 1];
++        esc_cost[c].bits = c != 0;
++    }
++    for (int c = 0; c < FF_ARRAY_ELEMS(esc_pow43); c++) {
++        esc_cost[16 + c].magnitude = esc_pow43[c];
++        esc_cost[16 + c].bits = av_log2(c) * 2 - 2;
++    }
++    esc_cost[16 + 8192].magnitude = 165140.0f;
++    esc_cost[16 + 8192].bits = 22;
++#endif
+ }
+
+@@ -275,4 +295,54 @@
+ };
+
++#ifdef __wasm_simd128__
++/* Score four coefficients at a time. Use the scaled spectrum for codebook
++ * selection, and the original coefficients for escape magnitudes. Rounding
++ * one in place of the other can change bits right at a quantizer boundary. */
++static float pair_cost4(const float *in, const float *scaled, int size, int scale_idx, int cb, int *bits)
++{
++    const int q_idx = POW_SF2_ZERO - scale_idx + SCALE_ONE_POS - SCALE_DIV_512;
++    const v128_t q = wasm_f32x4_splat(ff_aac_pow2sf_tab[q_idx]);
++    const v128_t q34 = wasm_f32x4_splat(ff_aac_pow34sf_tab[q_idx]);
++    const float iq = ff_aac_pow2sf_tab[2 * POW_SF2_ZERO - q_idx];
++    const v128_t clip = wasm_f32x4_splat(165140.0f * iq);
++    const v128_t rounding = wasm_f32x4_splat(ROUND_STANDARD);
++    const int maxval = aac_cb_maxval[cb], range = aac_cb_range[cb];
++    int total = 0;
++    float cost = 0;
++
++    for (int i = 0; i < size; i += 4) {
++        const v128_t t = wasm_f32x4_abs(wasm_v128_load(in + i));
++        v128_t code = wasm_f32x4_add(wasm_f32x4_mul(wasm_v128_load(scaled + i), q34), rounding);
++        v128_t idx = wasm_i32x4_trunc_sat_f32x4(wasm_f32x4_abs(code));
++        if (cb == ESC_BT) {
++            v128_t a = wasm_f32x4_mul(t, q);
++            v128_t c = wasm_f32x4_add(wasm_f32x4_sqrt(wasm_f32x4_mul(a, wasm_f32x4_sqrt(a))), rounding);
++            v128_t mag = wasm_i32x4_min(wasm_i32x4_trunc_sat_f32x4(c), wasm_i32x4_splat(8191));
++            v128_t esc = wasm_v128_bitselect(wasm_i32x4_splat(8192), mag, wasm_f32x4_ge(t, clip));
++            idx = wasm_v128_bitselect(idx, wasm_i32x4_add(esc, wasm_i32x4_splat(16)),
++                                      wasm_i32x4_lt(idx, wasm_i32x4_splat(16)));
++        } else {
++            idx = wasm_i32x4_min(idx, wasm_i32x4_splat(maxval));
++        }
++        int k[4];
++        wasm_v128_store(k, idx);
++        v128_t vals = wasm_f32x4_make(esc_cost[k[0]].magnitude, esc_cost[k[1]].magnitude,
++                                      esc_cost[k[2]].magnitude, esc_cost[k[3]].magnitude);
++        v128_t diff = wasm_f32x4_sub(t, wasm_f32x4_mul(vals, wasm_f32x4_splat(iq)));
++        float sq[4];
++        wasm_v128_store(sq, wasm_f32x4_mul(diff, diff));
++        for (int j = 0; j < 4; j += 2) {
++            const int l = k[j], r = k[j + 1];
++            int index = FFMIN(l, maxval) * range + FFMIN(r, maxval);
++            int n = ff_aac_spectral_bits[cb - 1][index] + esc_cost[l].bits + esc_cost[r].bits;
++            cost += (sq[j] + sq[j + 1]) + n;
++            total += n;
++        }
++    }
++    *bits = total;
++    return cost;
++}
++#endif
++
+ float ff_quantize_and_encode_band_cost(struct AACEncContext *s, PutBitContext *pb,
+                                        const float *in, float *quant, const float *scaled,
+@@ -281,4 +351,10 @@
+                                        int *bits, float *energy)
+ {
++#ifdef __wasm_simd128__
++    /* Codebooks 7..11 use unsigned pairs with an optional sign bit. */
++    if (cb >= 7 && cb <= ESC_BT && !pb && !quant && !energy && bits && scaled &&
++        !(size & 3) && lambda == 1.0f && uplim == INFINITY)
++        return pair_cost4(in, scaled, size, scale_idx, cb, bits);
++#endif
+     return quantize_and_encode_band_cost_arr[cb](s, pb, in, quant, scaled, size,
+                                                  scale_idx, cb, lambda, uplim,

@@ -232,6 +232,17 @@ export const FIXTURES = [
     maps: ['-map', '0:v'],
     args: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p10le', '-bf', '3', '-g', '18', '-x264-params', 'weightp=0:weightb=0:scenecut=0'],
   },
+  ...['yuv420p', 'yuv420p10le'].map((format, i) => ({
+    name: `hevc${i ? 10 : 8}-motion.mkv`,
+    why: 'HEVC prediction and sample adaptive offset filtering at cropped edges and across B-frames',
+    seconds: 3,
+    inputs: ['-f', 'lavfi', '-i', 'testsrc2=size=318x238:rate=12'],
+    maps: ['-map', '0:v'],
+    args: [
+      '-c:v', 'libx265', '-pix_fmt', format, '-bf', '3', '-g', '18',
+      '-x265-params', 'pools=2:frame-threads=1:sao=1:weightp=0:weightb=0:scenecut=0:log-level=error',
+    ],
+  })),
   {
     name: 'hi10-aac.mkv',
     why: '10-bit plane padding, B-frame drain, explicit colour and a non-square pixel aspect ratio',
@@ -396,6 +407,13 @@ export const FIXTURES = [
     inputs: inputs(),
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'eac3'],
   },
+  ...['ac3', 'eac3'].map(codec => ({
+    name: `short-${codec}.mkv`,
+    why: 'after the audio ends a seek still needs to play the remaining pictures',
+    seconds: 10,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-af', 'atrim=end=3', '-c:a', codec],
+  })),
   {
     name: 'h264-aac51-pce.mkv',
     why: "5.1(side) aac names its layout in a program config element, and Chrome refuses the whole init segment for it",
@@ -957,6 +975,17 @@ export const FIXTURES = [
     inputs: inputs('64x64'),
     maps: ['-map', '0:v'],
     args: ['-filter:v', 'geq=r=200:g=40:b=40,format=bgr24', '-c:v', 'libx264rgb', '-qp', '0', '-color_range', 'pc', '-colorspace', 'rgb'],
+  },
+  {
+    name: 'rgb-screen.mkv',
+    why: 'full-range planar RGB with saturated colours, gray and two pixels after the last SIMD group',
+    seconds: 1,
+    inputs: inputs('66x54', 1),
+    maps: ['-map', '0:v'],
+    args: [
+      '-vf', "geq=r='mod(X*37+Y*19,256)':g='mod(X*11+Y*23,256)':b='mod(X*7+Y*43,256)',format=bgr24",
+      '-c:v', 'libx264rgb', '-qp', '0', '-color_range', 'pc', '-colorspace', 'rgb',
+    ],
   },
   {
     name: 'vp9-opus.webm',

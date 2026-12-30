@@ -17,7 +17,7 @@ Still the case in FFmpeg 9.1.
      /* Level1 elements and whether they were read yet */
      MatroskaLevel1Element level1_elems[64];
      int num_level1_elems;
-@@ -4155,6 +4158,10 @@ static int matroska_parse_block(MatroskaDemuxContext *matroska, AVBufferRef *buf
+@@ -4376,6 +4379,10 @@ static int matroska_parse_block(MatroskaDemuxContext *matroska, AVBufferRef *buf
      size      -= 3;
      if (is_keyframe == -1)
          is_keyframe = flags & 0x80 ? AV_PKT_FLAG_KEY : 0;
@@ -28,7 +28,7 @@ Still the case in FFmpeg 9.1.
  
      if (cluster_time != (uint64_t) -1 &&
          (block_time >= 0 || cluster_time >= -block_time)) {
-@@ -4175,7 +4182,7 @@ static int matroska_parse_block(MatroskaDemuxContext *matroska, AVBufferRef *buf
+@@ -4396,7 +4403,7 @@ static int matroska_parse_block(MatroskaDemuxContext *matroska, AVBufferRef *buf
          // Compare signed timecodes. Timecode may be negative due to codec delay
          // offset. We don't support timestamps greater than int64_t anyway - see
          // AVPacket's pts.
@@ -37,7 +37,7 @@ Still the case in FFmpeg 9.1.
              return res;
          if (is_keyframe)
              matroska->skip_to_keyframe = 0;
-@@ -4348,6 +4355,10 @@ static int matroska_read_seek(AVFormatContext *s, int stream_index,
+@@ -4571,6 +4578,10 @@ static int matroska_read_seek(AVFormatContext *s, int stream_index,
          matroska_parse_cues(matroska);
      }
  
@@ -48,7 +48,7 @@ Still the case in FFmpeg 9.1.
      if (!sti->nb_index_entries)
          goto err;
      timestamp = FFMAX(timestamp, sti->index_entries[0].timestamp);
-@@ -4386,6 +4397,7 @@ static int matroska_read_seek(AVFormatContext *s, int stream_index,
+@@ -4614,6 +4625,7 @@ static int matroska_read_seek(AVFormatContext *s, int stream_index,
          matroska->skip_to_timecode = sti->index_entries[index].timestamp;
      }
      matroska->skip_to_keyframe = 1;

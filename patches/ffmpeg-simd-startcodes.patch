@@ -1,68 +1,107 @@
-A recording carries the start codes of video units through both the parser and the MP4 writer.
-The H.264 parser asks where the first zero is. In the other two scans we can skip 16 positions
-whenever none of the candidate bytes is zero. Let the original code handle all possible matches
-and the short tail. The HEVC parser also keeps eight bytes of history across packet boundaries.
+The MP4 writer and Annex B parsers scan the same video for 00 00 01. Test 16
+candidate positions at once. Skip 64 where every byte is nonzero. The parsers
+still handle split prefixes from their own state at the ends of packets.
 
---- a/libavcodec/startcode.c
-+++ b/libavcodec/startcode.c
-@@ -30,2 +30,5 @@
- #include "config.h"
+--- a/libavcodec/startcode.h
++++ b/libavcodec/startcode.h
+@@ -28,4 +28,37 @@
+ #include <stdint.h>
+
 +#ifdef __wasm_simd128__
 +#include <wasm_simd128.h>
-+#endif
-
-@@ -34,3 +37,9 @@
-     int i = 0;
--#if HAVE_FAST_UNALIGNED
-+#ifdef __wasm_simd128__
-+    for (; size - i >= 16; i += 16) {
-+        unsigned zeros = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(buf + i), wasm_i8x16_splat(0)));
-+        if (zeros)
-+            return i + __builtin_ctz(zeros);
++
++/* Search count possible starts of 00 00 01. Two more bytes follow the last
++ * candidate. Only a block containing a zero needs the two overlapping loads. */
++static inline int ff_wasm_startcode(const uint8_t *p, int count)
++{
++    int i = 0;
++    const v128_t zero = wasm_i8x16_splat(0);
++    const v128_t one  = wasm_i8x16_splat(1);
++    for (; count - i >= 64; i += 64) {
++        v128_t a = wasm_u8x16_min(wasm_v128_load(p + i),      wasm_v128_load(p + i + 16));
++        v128_t b = wasm_u8x16_min(wasm_v128_load(p + i + 32), wasm_v128_load(p + i + 48));
++        if (!wasm_i8x16_all_true(wasm_u8x16_min(a, b)))
++            break;
 +    }
-+#elif HAVE_FAST_UNALIGNED
-     /* we check i < size instead of i + 3 / 7 because it is
---- a/libavformat/nal.c
-+++ b/libavformat/nal.c
-@@ -29,2 +29,5 @@
- #include "nal.h"
-+#ifdef __wasm_simd128__
-+#include <wasm_simd128.h>
-+#endif
-
-@@ -40,3 +43,10 @@
-     for (end -= 3; p < end; p += 4) {
--        uint32_t x = *(const uint32_t*)p;
-+        uint32_t x;
-+#ifdef __wasm_simd128__
-+        if (end - p >= 16 && wasm_i8x16_all_true(wasm_v128_load(p))) {
-+            p += 12;
-+            continue;
++    for (; count - i >= 16; i += 16) {
++        v128_t first = wasm_v128_load(p + i);
++        if (!wasm_i8x16_all_true(first)) {
++            v128_t pair = wasm_v128_or(first, wasm_v128_load(p + i + 1));
++            v128_t last = wasm_v128_xor(one, wasm_v128_load(p + i + 2));
++            unsigned mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_or(pair, last), zero));
++            if (mask)
++                return i + __builtin_ctz(mask);
 +        }
++    }
++    for (; i < count; i++)
++        if (!p[i] && !p[i + 1] && p[i + 2] == 1)
++            break;
++    return i;
++}
 +#endif
-+        x = *(const uint32_t*)p;
- //      if ((x - 0x01000100) & (~x) & 0x80008000) // little endian
++
+ const uint8_t *avpriv_find_start_code(const uint8_t *p,
+                                       const uint8_t *end,
 --- a/libavcodec/hevc/parser.c
 +++ b/libavcodec/hevc/parser.c
-@@ -32,2 +32,5 @@
- #include "parser.h"
-+#ifdef __wasm_simd128__
-+#include <wasm_simd128.h>
-+#endif
+@@ -28,4 +28,5 @@
+ #include "libavcodec/h2645_parse.h"
+ #include "libavcodec/parser.h"
++#include "libavcodec/startcode.h"
 
-@@ -266,2 +269,15 @@
+ #include "hevc.h"
+@@ -267,4 +268,14 @@
+         int nut, layer_id;
 
 +#ifdef __wasm_simd128__
-+        /* A start code recognized at i starts at i - 5. First handle any bytes carried from the preceding packet. */
-+        if (i >= 5) {
-+            int from = i;
-+            while (buf_size - i >= 16 && wasm_i8x16_all_true(wasm_v128_load(buf + i - 5)))
-+                i += 16;
-+            if (i != from) {
-+                pc->state64 = AV_RB64(buf + i - 8);
-+                if (i == buf_size)
-+                    break;
-+            }
++        /* The prefix for position i starts at i - 5. Preserve all eight bytes
++         * of history, including when the next prefix straddles two packets. */
++        if (i >= 8) {
++            i += ff_wasm_startcode(buf + i - 5, buf_size - i);
++            pc->state64 = AV_RB64(buf + i - 8);
++            if (i == buf_size)
++                break;
 +        }
 +#endif
          pc->state64 = (pc->state64 << 8) | buf[i];
+
+--- a/libavformat/nal.c
++++ b/libavformat/nal.c
+@@ -28,7 +28,16 @@
+ #include "avio_internal.h"
+ #include "nal.h"
++#include "libavcodec/startcode.h"
+
+ static const uint8_t *nal_find_startcode_internal(const uint8_t *p, const uint8_t *end)
+ {
++#ifdef __wasm_simd128__
++    int pos;
++    /* As in the scalar muxer, a bare prefix at EOF starts no new unit. */
++    if (end - p <= 3)
++        return end;
++    pos = ff_wasm_startcode(p, end - p - 3);
++    return pos == end - p - 3 ? end : p + pos;
++#else
+     const uint8_t *a = p + 4 - ((intptr_t)p & 3);
+
+@@ -64,4 +73,5 @@
+
+     return end + 3;
++#endif
+ }
+
+--- a/libavcodec/h264_parser.c
++++ b/libavcodec/h264_parser.c
+@@ -112,4 +112,12 @@
+
+         if (state == 7) {
++#ifdef __wasm_simd128__
++            if (!p->is_avc && next_avc - i >= 18) {
++                int n = ff_wasm_startcode(buf + i, next_avc - i - 2);
++                /* Keep the extra zero in a four-byte prefix and up to three
++                 * trailing zeros if the prefix continues in the next packet. */
++                i += n - (n && !buf[i + n - 1]);
++            }
++#endif
+             i += p->h264dsp.startcode_find_candidate(buf + i, next_avc - i);
+             if (i < next_avc)

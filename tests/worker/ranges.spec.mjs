@@ -5,7 +5,7 @@ const source = () => {
   const requests = []
   const read = async (offset, size) => {
     requests.push([offset, size])
-    return { resolved: new ArrayBuffer(size), rejected: false }
+    return new ArrayBuffer(size)
   }
   return { requests, ...ranges(read) }
 }
@@ -15,7 +15,7 @@ test('a backward read fills the gap up to the next cached byte', async () => {
   const requests = []
   const { input, seek } = ranges(async (offset, size) => {
     requests.push([offset, size])
-    return { resolved: bytes.slice(offset, offset + size).buffer, rejected: false }
+    return bytes.slice(offset, offset + size).buffer
   })
   await input(0, 16)
   await input(112, 16)
@@ -44,9 +44,9 @@ test('an empty, failed or separate attachment read cannot supply a later seek', 
   let count = 0
   const { seek, attachments } = ranges(async () => {
     if (++count === 1) throw new Error('cancelled')
-    return { resolved: new ArrayBuffer(count === 2 ? 0 : 32), rejected: count === 3 }
+    return count === 3 ? null : new ArrayBuffer(count === 2 ? 0 : 32)
   })
-  await attachments(async () => ({ resolved: new ArrayBuffer(16), rejected: false }))(0, 16)
+  await attachments(async () => new ArrayBuffer(16))(0, 16)
   expect((await seek(0, 16)).rejected).toBe(true)
   expect((await seek(0, 16)).resolved.byteLength).toBe(0)
   expect((await seek(0, 16)).rejected).toBe(true)

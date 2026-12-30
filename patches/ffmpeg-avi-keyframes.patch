@@ -4,7 +4,7 @@ Video 1 does not, so only the first one counts there. Of H.264 FFmpeg's parser t
 
 --- a/libavformat/avidec.c
 +++ b/libavformat/avidec.c
-@@ -1565,10 +1565,25 @@ resync:
+@@ -1580,10 +1580,25 @@
                                  }
                              }
                          }

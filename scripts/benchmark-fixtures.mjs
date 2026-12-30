@@ -26,3 +26,18 @@ for (const [name, codec, ...options] of [
     '-c:v', codec, '-g', '24', '-threads', '3', ...options, '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p10le', name)
 }
 film('-stream_loop', '11', '-i', 'hevc.mkv', '-i', 'movie.mkv', '-map', '0:v', '-map', '1:a', '-c', 'copy', '-shortest', 'hevc.ts')
+
+if (process.argv.includes('--extended')) {
+  film('-i', 'movie.mkv', '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+frag_keyframe+default_base_moof+skip_trailer',
+    'fragmented.mp4')
+  film('-f', 'lavfi', '-i', 'anoisesrc=color=pink:r=44100:seed=2:duration=15', '-ac', '2', '-c:a', 'pcm_s16le', 'pcm.wav')
+  film('-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=24', '-vf', 'noise=alls=3:allf=t', '-frames:v', '72',
+    '-c:v', 'libx265', '-g', '24', '-threads', '2', '-x265-params', 'pools=2:frame-threads=1:log-level=error:sao=1',
+    '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', 'hevc8.mkv')
+  film('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=24', '-t', '3', '-vf', 'format=bgr24', '-c:v', 'libx264rgb',
+    '-threads', '2', '-preset', 'ultrafast', '-qp', '0', '-color_range', 'pc', '-colorspace', 'rgb', 'rgb.mkv')
+  // Large, hard-to-compress packets make the peak memory of one fragment measurable.
+  film('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=24', '-f', 'lavfi', '-i', 'anoisesrc=color=white:r=48000:seed=42',
+    '-t', '3.5', '-c:v', 'libx264', '-g', '24', '-threads', '2', '-preset', 'ultrafast', '-vf', 'noise=alls=100:allf=t',
+    '-qp', '1', '-c:a', 'aac', '-ac', '2', 'big.mkv')
+}

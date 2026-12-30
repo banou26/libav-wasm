@@ -3,6 +3,7 @@ export type { Attachment, DecodedVideoFrame, ReadVideoOptions, ReadVideoResult, 
 
 import { MediaSource } from '@banou/ponyfill/media-source'
 import { expose, transfer } from 'osra'
+import { openStream } from './worker/stream'
 export * from './utils'
 export { sdrMapper } from './sdr'
 
@@ -97,8 +98,9 @@ const withAbort = async <T>(signal: AbortSignal, task: Promise<T>): Promise<T> =
 const unpackIndexes = (buffer: ArrayBuffer) => {
   const values = new Float64Array(buffer)
   const indexes: Index[] = []
-  for (let i = 0; i < values.length; i += 3)
-    indexes.push({ index: values[i], timestamp: values[i + 1], pos: values[i + 2] })
+  indexes.length = values.length / 3
+  for (let i = 0, j = 0; i < values.length; i += 3)
+    indexes[j++] = { index: values[i], timestamp: values[i + 1], pos: values[i + 2] }
   return indexes
 }
 
@@ -156,21 +158,20 @@ const makeSession = async ({
       try {
         const buffer = await withAbort(signal, source(offset, size))
         warnIfDetached(buffer, offset)
-        const owned = buffer instanceof ArrayBuffer ? buffer : new Uint8Array(buffer).buffer
-        return { resolved: transferReads ? transfer(owned) : owned, rejected: false }
+        return buffer instanceof ArrayBuffer ? buffer : new Uint8Array(buffer).buffer
       } catch { /* FFmpeg receives a failed read */ }
     }
-    return { resolved: new ArrayBuffer(0), rejected: true }
+    return null
   }
 
-  // Send one callback to the worker for the life of the stream. Only the running call can use it, even
-  // while its caller has already received Cancelled and the next seek is waiting for FFmpeg to return.
+  // Keep the active signal until the worker has actually finished, even if cancel() answered early.
   let active: AbortSignal | undefined
+  const stream = openStream((offset, size) => readRange(active, read, offset, size), transferReads, connection.signal)
   const start = async () => {
     const { makeRemuxer } = await expose<Resolvers>({}, { transport: worker, unregisterSignal: connection.signal })
     return makeRemuxer({
       publicPath,
-      read: (offset: number, size: number) => readRange(active, read, offset, size),
+      port: transfer(stream.worker),
       length,
       bufferSize,
       audioStreamIndex,
@@ -180,6 +181,7 @@ const makeSession = async ({
   }
   const remuxer = await answer(start()).catch((error) => {
     worker.terminate()
+    connection.abort()
     throw error
   })
 
@@ -221,13 +223,16 @@ const makeSession = async ({
   })()
 
   const readAttachments = (source = read): Promise<Attachment[]> =>
-    withAbort(ended.signal, answer(remuxer.readAttachments((offset, size) => readRange(ended.signal, source, offset, size))))
+    withAbort(ended.signal, answer(remuxer.readAttachments(async (offset, size) => {
+      const bytes = await readRange(ended.signal, source, offset, size)
+      return bytes && transferReads ? transfer(bytes) : bytes
+    })))
 
-  return { worker, remuxer, readAttachments, answer, addTask, destroy }
+  return { worker, remuxer, stream, readAttachments, answer, addTask, destroy }
 }
 
 export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
-  const { worker, remuxer, readAttachments, answer, addTask, destroy } = await makeSession({
+  const { worker, remuxer, stream, readAttachments, answer, addTask, destroy } = await makeSession({
     ...options,
     bufferSize: options.bufferSize ?? 2_500_000
   })
@@ -250,17 +255,9 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
     /** Content time in seconds in every mode. */
     seek: (timestamp: number) => addTask(() => remuxer.seek(timestamp)),
     /** In software mode, drain readVideo when backpressure is set, then retry. */
-    read: () => addTask(() => remuxer.read(), !software),
+    read: () => addTask(stream.read, !software),
     /** Software mode only. Each returned plane owns a separate transferable buffer. */
-    readVideo: (limits: ReadVideoOptions = {}): Promise<ReadVideoResult> => addTask(async () => {
-      const result = await remuxer.readVideo(limits)
-      return {
-        ...result,
-        frames: result.frames.map(({ y, u, v, ...frame }) => ({
-          ...frame, y: new Uint8Array(y), u: new Uint8Array(u), v: new Uint8Array(v)
-        }))
-      }
-    }, false),
+    readVideo: (limits: ReadVideoOptions = {}): Promise<ReadVideoResult> => addTask(() => stream.readVideo(limits), false),
     /** As the thumbnailer's readKeyframe, for a remuxer that is never read or sought. */
     readKeyframe: (timestamp: number) => software || options.video === 'none'
       ? Promise.reject<ArrayBuffer>(new Error('Use makeThumbnailer for thumbnails unless video is passed through'))

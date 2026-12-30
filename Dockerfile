@@ -1,6 +1,6 @@
 FROM emscripten/emsdk:4.0.3 AS build
 
-ARG FFMPEG_VERSION=7.1
+ARG FFMPEG_VERSION=9.1
 ARG PREFIX=/opt/ffmpeg
 ARG MAKEFLAGS="-j4"
 
@@ -12,12 +12,12 @@ ENV CC=emcc \
 
 WORKDIR /tmp
 RUN wget -q https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz && \
-  echo "40973d44970dbc83ef302b0609f2e74982be2d85916dd2ee7472d30678a7abe6  ffmpeg-${FFMPEG_VERSION}.tar.xz" | sha256sum -c - && \
+  echo "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433  ffmpeg-${FFMPEG_VERSION}.tar.xz" | sha256sum -c - && \
   tar xf ffmpeg-${FFMPEG_VERSION}.tar.xz && rm ffmpeg-${FFMPEG_VERSION}.tar.xz
 
 COPY ./patches/ /tmp/patches/
 WORKDIR /tmp/ffmpeg-${FFMPEG_VERSION}
-RUN for patch in /tmp/patches/*.patch; do patch -p1 < "$patch" || exit 1; done
+RUN for patch in /tmp/patches/*.patch; do patch -F0 -p1 < "$patch" || exit 1; done
 
 # Keep compiler and linker features in sync even when comparing scalar and SIMD builds.
 ARG SIMD=-msimd128
@@ -29,9 +29,8 @@ RUN echo "$SIMD" > "${PREFIX}-simd" && \
   emconfigure ./configure \
   --prefix=${PREFIX} \
   --target-os=none \
-  --arch=x86_32 \
+  --arch=wasm32 \
   --enable-cross-compile \
-  --disable-asm \
   --disable-pthreads \
   --disable-stripping \
   --disable-programs \
@@ -43,7 +42,7 @@ RUN echo "$SIMD" > "${PREFIX}-simd" && \
   --disable-everything \
   ${SMALL} \
   $(if [ "$FULL_INPUTS" = 1 ]; then grep -v '^#' /tmp/ffmpeg-inputs.flags; fi) \
-  --enable-demuxer=aac,ac3,aiff,amr,ape,asf,asf_o,ass,av1,avi,caf,dts,dtshd,dv,eac3,flac,flv,live_flv,h263,h264,hevc,ivf,m4v \
+  --enable-demuxer=aac,ac3,aiff,amr,ape,asf,ass,av1,avi,caf,dts,dtshd,dv,eac3,flac,flv,live_flv,h263,h264,hevc,ivf,m4v \
   --enable-demuxer=matroska,mlp,mov,mp3,mpegps,mpegts,mpegtsraw,mpegvideo,mxf,nut,obu,ogg,rawvideo,rm,srt,truehd,tta,vc1,wav \
   --enable-demuxer=webvtt,wv \
   --enable-muxer=mp4,mov \
@@ -71,10 +70,15 @@ RUN echo "$SIMD" > "${PREFIX}-simd" && \
   --objcc=emcc \
   --dep-cc=emcc
 
+# --disable-asm would switch FFmpeg back to its generic C paths, even with -msimd128.
+RUN grep -q '^#define ARCH_WASM 1$' config.h && \
+    if echo "$SIMD" | grep -q -- '-msimd128'; then grep -q '^#define HAVE_SIMD128 1$' config.h; fi
+
 # --enable-small slows HEVC down the most. With these three compiled for speed it decodes 1.25 to 1.39 times as fast, for 32 KB more to download.
 # AAC spends most of its time searching quantizers. Keep the same encoder settings and floating-point rules.
 RUN echo 'libavcodec/hevc/dsp.o libavcodec/hevc/pred.o libavcodec/hevc/cabac.o: CFLAGS += -O3' >> ffbuild/config.mak && \
-    echo 'libavcodec/aaccoder.o libavcodec/aacenc.o libavcodec/aacpsy.o: CFLAGS += -O3' >> ffbuild/config.mak
+    echo 'libavcodec/wasm/hevc/idct.o libavcodec/wasm/hevc/sao.o: CFLAGS += -O3' >> ffbuild/config.mak && \
+    echo 'libavcodec/aaccoder.o libavcodec/aacenc.o libavcodec/aacencdsp.o libavcodec/aacpsy.o: CFLAGS += -O3' >> ffbuild/config.mak
 RUN emmake make && emmake make install
 
 # The image is the toolchain only. npm run make-docker mounts the repo here.
