@@ -143,6 +143,17 @@ for (const [name, codec, depth, chroma, count] of [
   })
 }
 
+test('10-bit H.264 motion compensation matches every pixel of the native decoder', { tag: '@both' }, async ({ page }) => {
+  const name = 'hi10-motion.mkv'
+  const { stdout } = await promisify(execFile)('ffmpeg', [
+    '-v', 'error', '-cpuflags', '0', '-i', join(FIXTURE_DIR, name), '-map', '0:v', '-f', 'framehash', '-hash', 'sha256', '-',
+  ])
+  const expected = stdout.split('\n').filter(line => /^\d/.test(line)).map(line => line.split(', ').at(-1))
+  expect(expected).toHaveLength(36)
+  const { pictures } = await page.evaluate(name => window.harness.follow(name, {}), name)
+  expect(pictures.map(({ sha256 }) => sha256)).toEqual(expected)
+})
+
 test('older films, those of film editing and those without loss come out as ffmpeg decodes them', async ({ page }) => {
   const asTheyAre = ['rv10.rm', 'rv20.rm', 'ffv1.mkv', 'ffvhuff.avi', 'huffyuv.avi', 'magicyuv.avi', 'utvideo.avi', 'cfhd.mov', 'dnxhd.mov', 'prores.mov']
   const converted = [['svq1.mov', 'yuv420p'], ['cinepak.avi', 'yuv444p'], ['msvideo1.avi', 'yuv444p']]
@@ -372,7 +383,7 @@ test('Theora decodes and Vorbis transcodes even with no passthrough codecs', asy
   expect(result.boxes).toContain('moof')
 })
 
-test('the worker transfers planes and fragments and detaches them on send', async ({ page }) => {
+test('the worker transfers the packed index, planes and fragments and detaches them on send', { tag: '@both' }, async ({ page }) => {
   const transfers = []
   page.on('console', msg => {
     if (msg.text().startsWith('moved ')) transfers.push(msg.text())
@@ -388,16 +399,21 @@ test('the worker transfers planes and fragments and detaches them on send', asyn
           const sizes = buffers.map(b => b.byteLength)
           post.apply(this, arguments)
           if (buffers.length && buffers.every(b => b.byteLength === 0))
-            console.log('moved ' + sizes.sort().join(','))
+            console.log('moved ' + sizes.sort((a, b) => a - b).join(','))
         }
       }
       await import('${entry}')
     `], { type: 'text/javascript' }))
     const r = await window.harness.software('hi10-aac.mkv', { workerUrl, publicPath: location.origin + '/build/' })
     try {
-      const header = (await r.init()).data
+      const { data: header, indexes } = await r.init()
+      if (!indexes.length) throw new Error('Expected keyframes to transfer')
       const { frames: [f] } = await r.readVideo()
-      return [[header], [(await r.read()).data], [f.y, f.u, f.v]].map(sent => 'moved ' + sent.map(p => p.byteLength).sort().join(','))
+      return [
+        [header.byteLength, indexes.length * 3 * Float64Array.BYTES_PER_ELEMENT],
+        [(await r.read()).data.byteLength],
+        [f.y.byteLength, f.u.byteLength, f.v.byteLength],
+      ].map(sizes => 'moved ' + sizes.sort((a, b) => a - b).join(','))
     } finally {
       await r.destroy()
       URL.revokeObjectURL(workerUrl)

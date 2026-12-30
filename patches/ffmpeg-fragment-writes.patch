@@ -1,0 +1,40 @@
+In this muxer a track's mdat is already in memory. Write its packets straight into the dynamic
+buffer instead of copying them through 1 KB of AVIO scratch space. Once moof is complete, send
+the whole payload to the output callback. Only that write is direct on the non-seekable output.
+The next moof needs buffering again so the muxer can go back to fill in its box sizes.
+
+Keep ordinary track buffers across fragments. Release the buffer after an unusually large
+fragment so a single high bitrate section does not keep it for the rest of the film.
+
+--- a/libavformat/movenc.c
++++ b/libavformat/movenc.c
+@@ -6434,6 +6434,20 @@
+         if (!mov->frag_interleave) {
+             if (!track->mdat_buf)
+                 continue;
++            if (s->pb->write_data_type && !s->pb->seekable) {
++                int direct = s->pb->direct;
++                buf_size = avio_get_dyn_buf(track->mdat_buf, &buf);
++                if (track->mdat_buf->error < 0)
++                    return track->mdat_buf->error;
++                s->pb->direct = 1;
++                avio_write(s->pb, buf, buf_size);
++                s->pb->direct = direct;
++                if (buf_size <= 16 * 1024 * 1024)
++                    ffio_reset_dyn_buf(track->mdat_buf);
++                else
++                    ffio_free_dyn_buf(&track->mdat_buf);
++                continue;
++            }
+             buf_size = avio_close_dyn_buf(track->mdat_buf, &buf);
+             track->mdat_buf = NULL;
+         } else {
+@@ -6545,6 +6559,8 @@
+                     return ret;
+             }
+             pb = trk->mdat_buf;
++            if (s->pb->write_data_type && !s->pb->seekable)
++                pb->direct = 1;
+         } else {
+             if (!mov->mdat_buf) {
+                 if ((ret = avio_open_dyn_buf(&mov->mdat_buf)) < 0)

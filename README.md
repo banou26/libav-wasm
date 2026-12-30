@@ -174,6 +174,10 @@ buffer a session moves close to a gigabyte, and transferring instead measured 15
 (2264.8 ms to 1918.3 ms, 382 reads, medians over 7 alternated rounds). Pass `transferReads: false` to go
 back to copying.
 
+Keep the source stable throughout a session. The worker keeps the first two blocks and can reuse up to
+four more blocks (8 MiB total) from seeks and previews. A request that meets a cached range can be shorter
+than `bufferSize`. Sequential playback does not prefetch extra ranges.
+
 Handing back bytes you kept detaches them, and a detached buffer reads as zero bytes, which ffmpeg takes
 for EOF: the file would truncate silently at that offset. The first time a read comes back empty before
 the end of the file, the library says so on the console.
@@ -213,6 +217,8 @@ the choice happens in the browser rather than at build time.
 
 Both builds require WebAssembly SIMD and run on a single worker thread without shared memory.
 JSPI lets the engine switch stacks. Asyncify instruments the read path for engines without JSPI.
+Serve the page bundle, worker and Wasm from the same build. The worker transfers the keyframe index as
+packed numbers and the page turns it into the usual array of `{ index, timestamp, pos }` objects.
 
 The Chrome-only suite would exercise JSPI and nothing else, so `tests/no-jspi-worker.js` blanks the
 constructor before the worker evaluates, and the tests tagged `@both` run a second time on the fallback.
@@ -235,6 +241,33 @@ offset tests.
 Real Chrome is used rather than Playwright's bundled Chromium, because codec support is a property of the
 binary: Chromium reports hevc unsupported where Chrome supports it. Set `LIBAV_CHROME_PATH` if Chrome is
 not on `PATH`.
+
+## Performance checks
+
+Save a reference `build/` before rebuilding the library. The two fixture commands generate the test films
+and about 215 MB of additional benchmark inputs. Each comparison uses the same files for both builds.
+
+```sh
+npm run fixtures
+node scripts/benchmark-fixtures.mjs
+node scripts/benchmark.mjs --baseline ../reference/build
+node scripts/benchmark.mjs --baseline ../reference/build --asyncify
+```
+
+Omit `--baseline` to measure just the current build. The runner checks the Wasm file Chrome actually requests
+and compares output hashes in a separate warmup pass. It alternates the order of the builds, then reports
+median milliseconds over five runs. Set `--runs 9` for more samples.
+
+- `init` measures the call to `init()` after worker startup. `work` measures the subsequent operations.
+- `reads` and `bytes` count requests to the in-memory source, including initialization. This includes the
+  cost of slicing and transferring input without adding network latency.
+- `count` is the number of index entries, fragments, seeks, frames or previews for that case. `output` is
+  the number of bytes returned by those operations, excluding initialization.
+
+To select cases, pass `mode:filename` pairs relative to `fixtures/`, for example
+`node scripts/benchmark.mjs remux:recording.mp4 seek:far-keyframes.m2ts video:hi10-aac.mkv`.
+The other modes are `init`, `audio`, `preview` and `cpu-preview`. The last disables WebCodecs to measure
+software decoding and colour conversion through PNG delivery.
 
 ## Intellisense
 

@@ -5,7 +5,8 @@ import WASMModule from 'libav'
 // @ts-ignore
 import WASMModuleJSPI from 'libav-jspi'
 import { attachmentsAt } from '../attachments'
-import { convertsColors, pictureColors, sdrMapper } from '../sdr'
+import { ranges } from './ranges'
+import { convertsColors, pictureColors, sdrImageMapper } from '../sdr'
 
 /** FFmpeg colour names (including "unknown" for unspecified values) and visible pixel dimensions. */
 type VideoFormat = {
@@ -126,7 +127,7 @@ export type SubtitleFragment =
   }
 
 export interface ThumbnailReadResult {
-  data: Uint8Array
+  data: Uint8Array<ArrayBuffer>
   pts: number
   duration: number
   offset: number
@@ -138,13 +139,13 @@ export interface ThumbnailInitResult {
   videoInfo: VideoInfo
   duration: number
   videoMimeType: string
-  videoExtradata: WASMVector<number>
-  indexes: WASMVector<Index>
+  videoExtradata: WASMBytes
+  indexes: WASMBytes
 }
 
 /** `data` is tightly packed RGBA at width * height * 4, the exact shape an ImageData takes */
 export interface ThumbnailDecodeResult {
-  data: Uint8Array
+  data: Uint8Array<ArrayBuffer>
   width: number
   height: number
   pts: number
@@ -186,7 +187,6 @@ export type AudioStream = Omit<RemuxerInstanceAudioStream, 'disposition'> & { fl
 
 export type RemuxerInstanceOptions = {
   video: 'passthrough' | 'software' | 'none'
-  resolvedPromise: Promise<void>
   length: number
   bufferSize: number
   audioStreamIndex?: number
@@ -194,7 +194,7 @@ export type RemuxerInstanceOptions = {
   audioCodecs?: string[]
 }
 
-type ReadFunction = (offset: number, size: number) => Promise<{
+export type ReadFunction = (offset: number, size: number) => Promise<{
   resolved: ArrayBuffer
   rejected: boolean
 }>
@@ -205,7 +205,7 @@ type WASMReadFunction = (offset: number, size: number) => Promise<{
 }>
 
 type WasmChunk = {
-  data: Uint8Array
+  data: Uint8Array<ArrayBuffer>
   subtitles: WASMVector<RemuxerInstanceSubtitleFragment>
   offset: number
   pts: number
@@ -220,14 +220,13 @@ type WasmChunk = {
 type Chunk = Omit<WasmChunk, 'data' | 'subtitles'> & { data: ArrayBuffer, subtitles: SubtitleFragment[] }
 
 export interface RemuxerInstance {
-  new(options: RemuxerInstanceOptions): RemuxerInstance
   init: (read: WASMReadFunction) => Promise<{
-    data: Uint8Array
+    data: Uint8Array<ArrayBuffer>
     attachmentsPos: number
     subtitles: WASMVector<RemuxerInstanceSubtitleFragment>
     audioStreams: WASMVector<RemuxerInstanceAudioStream>
     audioStreamIndex: number
-    indexes: WASMVector<Index>
+    indexes: WASMBytes
     chapters: WASMVector<Chapter>
     info: {
       input: {
@@ -245,7 +244,7 @@ export interface RemuxerInstance {
         videoMimeType: string
       }
     }
-    videoExtradata: WASMVector<number>
+    videoExtradata: WASMBytes
     hasAudio: boolean
     videoInfo?: VideoInfo
     timestampOffset: number
@@ -262,14 +261,13 @@ export interface RemuxerInstance {
 }
 
 export type Remuxer = {
-  new(options: RemuxerInstanceOptions): RemuxerInstance
   initThumbnail: (read: WASMReadFunction) => Promise<{
     /** In seconds, and 0 when the file does not say. */
     duration: number
     videoInfo: VideoInfo
     videoMimeType: string
     videoExtradata: ArrayBuffer
-    indexes: Index[]
+    indexes: ArrayBuffer
   }>
   readLines: (read: WASMReadFunction, from: number, to: number) => Promise<SubtitleFragment[]>
   init: (read: WASMReadFunction) => Promise<{
@@ -303,7 +301,7 @@ export type Remuxer = {
     }
     chapters: Chapter[]
     /** The keyframes that the file itself lists. None for a recording (.ts, .m2ts, .mpg). */
-    indexes: Index[]
+    indexes: ArrayBuffer
     videoExtradata: ArrayBuffer
     hasAudio: boolean
     /** Undefined for a file without a picture, whose `indexes` and `videoExtradata` are empty. */
@@ -352,7 +350,17 @@ const makeModule = (publicPath: string) =>
     locateFile: (path: string) => `${publicPath}${path.replace('/dist', '')}`,
     print: (text: string) => console.log(text),
     printErr: (text: string) => text.includes('Read error at pos') ? undefined : console.error(text),
-  }) as Promise<EmscriptenModule & { Remuxer: RemuxerInstance }>
+  }) as Promise<EmscriptenModule & { Remuxer: new(options: RemuxerInstanceOptions) => RemuxerInstance }>
+
+type WASMBytes = { bytes: () => Uint8Array<ArrayBuffer>, delete: () => void }
+
+const copyBytes = (vector: WASMBytes) => {
+  try {
+    return vector.bytes().buffer
+  } finally {
+    vector.delete()
+  }
+}
 
 type WASMVector<T> = {
   size: () => number
@@ -371,20 +379,22 @@ const vectorToArray = <T>(vector: WASMVector<T>) => {
   }
 }
 
-const copyChunk = ({ data, subtitles, ...chunk }: WasmChunk) => {
-  if (chunk.cancelled) {
+const takeSubtitles = ({ subtitles, cancelled }: WasmChunk) => {
+  if (cancelled) {
     subtitles.delete()
     throw new Error('Cancelled')
   }
-  return {
-    ...chunk,
-    data: transfer(new Uint8Array(data).buffer),
-    subtitles: vectorToArray(subtitles).map(({ isHeader, data, disposition, ...subtitle }) => {
-      if (isHeader) throw new Error('Subtitle type is header')
-      return { ...subtitle, type: 'dialogue', content: data }
-    }),
-  }
+  return vectorToArray(subtitles).map(({ isHeader, data, disposition: _disposition, ...subtitle }) => {
+    if (isHeader) throw new Error('Subtitle type is header')
+    return { ...subtitle, type: 'dialogue', content: data }
+  })
 }
+
+const takeChunk = (chunk: WasmChunk) => ({
+  ...chunk,
+  subtitles: takeSubtitles(chunk),
+  data: transfer(chunk.data.buffer),
+})
 
 /**
  * Give the module's exceptions their message back.
@@ -407,7 +417,7 @@ const withReadableErrors = <T extends object>(module: EmscriptenModule, instance
   const describe = (error: unknown) => {
     if (typeof error !== 'number' && !isWasmException(error)) return error
     const [type, message] = (module as { getExceptionMessage?: (thrown: unknown) => string[] }).getExceptionMessage?.(error) ?? []
-    if (!message) return new Error(`libav threw at ${error}`)
+    if (!message) return new Error(`libav threw at ${String(error)}`)
     return new Error(type && type !== 'std::runtime_error' ? `${type}: ${message}` : message)
   }
   return new Proxy(instance, {
@@ -451,9 +461,10 @@ const makeThumbnail = (info: VideoInfo) => {
 
 const resolvers = {
   makeRemuxer: async (
-    { publicPath, length, bufferSize, audioStreamIndex, audioCodecs, video }:
+    { publicPath, length, bufferSize, audioStreamIndex, audioCodecs, video, read: source }:
     {
       publicPath: string
+      read: ReadFunction
       video: 'passthrough' | 'software' | 'none'
       length: number
       bufferSize: number
@@ -464,88 +475,52 @@ const resolvers = {
   ) => {
     // this module should not be destructured as the HEAPU8 variable changes if the heap needs to grow
     const module = await makeModule(publicPath)
-    const _remuxer = withReadableErrors(module, new module.Remuxer({ video, resolvedPromise: Promise.resolve(), length, bufferSize, audioStreamIndex, audioCodecs }))
+    const _remuxer = withReadableErrors(module, new module.Remuxer({ video, length, bufferSize, audioStreamIndex, audioCodecs }))
     let attachmentsPos = -1
+    // A call that never asks the source for bytes can return synchronously on Asyncify.
     const remuxer = {
-      initThumbnail: (read) => _remuxer.initThumbnail(read).then((result: ThumbnailInitResult) => ({
-        duration: result.duration,
-        videoInfo: result.videoInfo,
-        videoMimeType: result.videoMimeType,
-        videoExtradata: new Uint8Array(vectorToArray(result.videoExtradata)).buffer,
-        indexes: vectorToArray(result.indexes).map(({ index, timestamp, pos }) => ({ index, timestamp, pos })),
-      })),
-      readLines: (read, from, to) => _remuxer.readLines(read, from, to).then((lines: WasmChunk) => copyChunk(lines).subtitles),
-      init: (read) => _remuxer.init(read).then((
-        { data, videoExtradata, attachmentsPos: pos, subtitles, audioStreams, indexes, chapters, ...result }
-      ) => ({
-        ...result,
-        attachments: [],
-        hasAttachments: (attachmentsPos = pos) >= 0,
-        data: transfer(new Uint8Array(data).buffer),
-        videoExtradata: new Uint8Array(vectorToArray(videoExtradata)).buffer,
-        subtitles: vectorToArray(subtitles).map(({ isHeader, data, disposition, ...subtitle }) => ({
-          ...subtitle,
-          type: isHeader ? 'header' : 'dialogue',
-          content: data,
-          flags: flagsOf(disposition),
-        })),
-        audioStreams: vectorToArray(audioStreams).map(({ disposition, ...stream }) => ({ ...stream, flags: flagsOf(disposition) })),
-        indexes: vectorToArray(indexes),
-        chapters: vectorToArray(chapters),
-      })),
+      initThumbnail: async (read) => {
+        const { videoExtradata, indexes, ...result } = await _remuxer.initThumbnail(read)
+        return { ...result, videoExtradata: copyBytes(videoExtradata), indexes: transfer(copyBytes(indexes)) }
+      },
+      readLines: (read, from, to) => Promise.resolve(_remuxer.readLines(read, from, to)).then(takeSubtitles),
+      init: (read) => Promise.resolve(_remuxer.init(read)).then(init => {
+        const { data, videoExtradata, attachmentsPos: pos, subtitles, audioStreams, indexes, chapters, ...result } = init
+        attachmentsPos = pos
+        return {
+          ...result,
+          attachments: [],
+          hasAttachments: pos >= 0,
+          data: transfer(data.buffer),
+          videoExtradata: copyBytes(videoExtradata),
+          indexes: transfer(copyBytes(indexes)),
+          subtitles: vectorToArray(subtitles).map(({ isHeader, data, disposition, ...subtitle }) => ({
+            ...subtitle,
+            type: isHeader ? 'header' : 'dialogue',
+            content: data,
+            flags: flagsOf(disposition),
+          })),
+          audioStreams: vectorToArray(audioStreams).map(({ disposition, ...stream }) => ({ ...stream, flags: flagsOf(disposition) })),
+          chapters: vectorToArray(chapters),
+        }
+      }),
       destroy: () => _remuxer.delete(),
-      seek: (read, timestamp) => _remuxer.seek(read, timestamp).then(copyChunk),
-      read: read => _remuxer.read(read).then(copyChunk),
-      readKeyframe: (read, timestamp) =>
-        _remuxer.readKeyframe(read, timestamp)
-          .then(result => {
-            if (result.cancelled) throw new Error('Cancelled')
-            const typedArray = new Uint8Array(result.data.byteLength)
-            typedArray.set(result.data)
-            return {
-              data: typedArray.buffer,
-              pts: result.pts,
-              duration: result.duration,
-              offset: result.offset,
-              cancelled: result.cancelled
-            }
-          }),
-      decodeKeyframe: (read, timestamp, width, height) =>
-        _remuxer.decodeKeyframe(read, timestamp, width, height)
-          .then((result: ThumbnailDecodeResult) => {
-            if (result.cancelled) throw new Error('Cancelled')
-            // copied off the wasm heap before anything can grow it out from under the view
-            const typedArray = new Uint8Array(result.data.byteLength)
-            typedArray.set(result.data)
-            return {
-              data: typedArray.buffer,
-              width: result.width,
-              height: result.height,
-              pts: result.pts,
-              duration: result.duration,
-              cancelled: result.cancelled
-            }
-          }),
+      seek: (read, timestamp) => Promise.resolve(_remuxer.seek(read, timestamp)).then(takeChunk),
+      read: read => Promise.resolve(_remuxer.read(read)).then(takeChunk),
+      readKeyframe: async (read, timestamp) => {
+        const result = await _remuxer.readKeyframe(read, timestamp)
+        if (result.cancelled) throw new Error('Cancelled')
+        return { ...result, data: result.data.buffer }
+      },
+      decodeKeyframe: async (read, timestamp, width, height) => {
+        const result = await _remuxer.decodeKeyframe(read, timestamp, width, height)
+        if (result.cancelled) throw new Error('Cancelled')
+        return { ...result, data: result.data.buffer }
+      },
       setAudioStreamIndex: (index) => _remuxer.setAudioStreamIndex(index)
     } as Remuxer
 
-    // FFmpeg goes back to the first pictures once it has read an index at the end of the file (Matroska, many mp4). They are in the
-    // first block, or in the next one when many fonts are in front of them, so both are kept rather than fetched twice.
-    const kept: { from: number, bytes: Uint8Array }[] = []
-    const readToWasmRead = (read: ReadFunction) => async (offset: number, size: number) => {
-      const block = kept.find(({ from, bytes }) => from <= offset && offset < from + bytes.length)
-      if (block) return { resolved: block.bytes.subarray(offset - block.from, offset - block.from + size), rejected: false }
-      try {
-        const { resolved, rejected } = await read(offset, size)
-        // never more than was asked for: FFmpeg's buffer holds no more
-        const bytes = new Uint8Array(resolved).subarray(0, size)
-        if (!rejected && kept.length < 2) kept.push({ from: offset, bytes })
-        return { resolved: bytes, rejected }
-      } catch {
-        return { resolved: new Uint8Array(0), rejected: true }
-      }
-    }
-
+    const { input, seek, attachments } = ranges(source)
     let videoFrameResolve: ((value: VideoFrame) => void) | undefined
     let videoFrameReject: ((reason?: any) => void) | undefined
     let decoderConfig: VideoDecoderConfig | undefined
@@ -553,7 +528,7 @@ const resolvers = {
     // So none of it may be touched while building a remuxer, or a browser without WebCodecs (Firefox for
     // Android) loses PLAYBACK to a thumbnail feature it never asked for. It is built on first use instead.
     const hasWebCodecs = typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined'
-    // decided in init(), once the codec is known: only a SOFTWARE WebCodecs decoder is usable here
+    // Only a software WebCodecs decoder is usable here.
     let useWebCodecs = false
     // an output with no waiter must be closed or the hw decoder's output pool exhausts
     const makeDecoder = () => new VideoDecoder({
@@ -571,6 +546,7 @@ const resolvers = {
     })
     let videoDecoder: VideoDecoder | undefined
     let videoInfo: VideoInfo | undefined
+    let preparePreview: (() => Promise<void>) | undefined
     let thumbnail: ReturnType<typeof makeThumbnail> | undefined
     const ensureThumbnail = () => thumbnail ??= makeThumbnail(videoInfo!)
 
@@ -583,7 +559,7 @@ const resolvers = {
     // draws as depends on the browser and the codec: WebKit 626 converts VP9 and AV1 but not hevc, Chromium converts
     // VP9 only when told, Firefox nothing (2026-12-22). Only av1 has no decoder in this build.
     const chooseDecoder = async (codec: string, description: ArrayBuffer, info: VideoInfo) => {
-      const mapper = sdrMapper(info)
+      const mapper = sdrImageMapper(info)
       const colorSpace = mapper && pictureColors(info)
       if (colorSpace && convertsColors(colorSpace)) tagged = colorSpace
       else toSdr = mapper
@@ -607,7 +583,7 @@ const resolvers = {
     // How an HDR or BT.2020 picture becomes SDR: tagged with its colours, so that the browser converts it as it does the
     // film, or by `toSdr` where the browser leaves that out. Chrome also adapts a film to its MaxCLL, which no tag carries.
     let tagged: VideoColorSpaceInit | undefined
-    let toSdr: ReturnType<typeof sdrMapper>
+    let toSdr: ReturnType<typeof sdrImageMapper>
     const thumbnailPng = async (picture: VideoFrame | ImageBitmap) => {
       const { canvas, context, draw } = ensureThumbnail()
       // Safari 26 converts a frame its own decoder tagged (AV1, on a device with a chip for it), though not one tagged here
@@ -616,16 +592,10 @@ const resolvers = {
       picture.close()
       if (toSdr && !converted) {
         const image = context.getImageData(0, 0, canvas.width, canvas.height)
-        const { data } = image
-        for (let i = 0; i < data.length; i += 4) {
-          const [r, g, b] = toSdr(data[i]! / 255, data[i + 1]! / 255, data[i + 2]! / 255)
-          data[i] = r * 255
-          data[i + 1] = g * 255
-          data[i + 2] = b * 255
-        }
+        toSdr(image.data)
         context.putImageData(image, 0, 0)
       }
-      return (await canvas.convertToBlob()).arrayBuffer()
+      return transfer(await (await canvas.convertToBlob()).arrayBuffer())
     }
 
     // Track selection may arrive while wasm is suspended in a range read.
@@ -642,29 +612,31 @@ const resolvers = {
         if (videoDecoder && videoDecoder.state !== 'closed') videoDecoder.close()
         remuxer.destroy()
       },
-      init: async (read: ReadFunction) => {
+      init: async () => {
         applyAudioIndex()
-        const initResult = await remuxer.init(readToWasmRead(read))
-        videoInfo = initResult.videoInfo
-        if (video === 'passthrough' && videoInfo) await chooseDecoder(initResult.info.input.videoMimeType, initResult.videoExtradata, videoInfo)
+        const initResult = await remuxer.init(input)
+        const { info, videoExtradata, videoInfo: picture } = initResult
+        videoInfo = picture
+        if (video === 'passthrough' && picture) preparePreview = () => chooseDecoder(info.input.videoMimeType, videoExtradata, picture)
         return initResult
       },
       // not a call into the module, so it runs beside those and a seek does not end it
-      readAttachments: async (read: ReadFunction) => (await attachmentsAt(readToWasmRead(read), attachmentsPos, length, bufferSize))
+      readAttachments: async (read: ReadFunction = source) => (await attachmentsAt(attachments(read), attachmentsPos, length, bufferSize))
         .map(({ data, ...attachment }) => ({ ...attachment, data: transfer(data) })),
-      initThumbnail: async (read: ReadFunction) => {
-        const initResult = await remuxer.initThumbnail(readToWasmRead(read))
-        videoInfo = initResult.videoInfo
-        await chooseDecoder(initResult.videoMimeType, initResult.videoExtradata, initResult.videoInfo)
+      initThumbnail: async () => {
+        const initResult = await remuxer.initThumbnail(input)
+        const { videoMimeType, videoExtradata, videoInfo: picture } = initResult
+        videoInfo = picture
+        preparePreview = () => chooseDecoder(videoMimeType, videoExtradata, picture)
         return initResult
       },
-      readLines: (read: ReadFunction, from: number, to: number) => remuxer.readLines(readToWasmRead(read), from, to),
-      seek: (read: ReadFunction, timestamp: number) => {
+      readLines: (from: number, to: number) => remuxer.readLines(seek, from, to),
+      seek: (timestamp: number) => {
         applyAudioIndex()
-        return remuxer.seek(readToWasmRead(read), timestamp)
+        return remuxer.seek(seek, timestamp)
       },
-      read: (read: ReadFunction) => remuxer.read(readToWasmRead(read)),
-      readVideo: async (read: ReadFunction, { maxFrames = 1, untilMs = Infinity, fromMs = -Infinity }: ReadVideoOptions) => {
+      read: () => remuxer.read(input),
+      readVideo: async ({ maxFrames = 1, untilMs = Infinity, fromMs = -Infinity }: ReadVideoOptions) => {
         if (!Number.isSafeInteger(maxFrames) || maxFrames <= 0 || maxFrames > 0x7fffffff || [untilMs, fromMs].some(Number.isNaN))
           throw new RangeError('Invalid video read limits')
         const frames: FrameBuffers[] = []
@@ -676,9 +648,9 @@ const resolvers = {
           const rows = info.chromaSubsampling === '420' ? Math.ceil(info.height / 2) : info.height
           const heap = module.HEAPU8
           const plane = (ptr: number, stride: number, width: number, height: number) => {
+            if (stride === width) return transfer(heap.slice(ptr, ptr + width * height).buffer)
             const out = new Uint8Array(width * height)
-            if (stride === width) out.set(heap.subarray(ptr, ptr + out.length))
-            else for (let row = 0; row < height; ++row, ptr += stride)
+            for (let row = 0; row < height; ++row, ptr += stride)
               out.set(heap.subarray(ptr, ptr + width), row * width)
             return transfer(out.buffer)
           }
@@ -691,24 +663,28 @@ const resolvers = {
           batchBytes += yStride * info.height + 2 * uStride * rows
           return batchBytes >= 32 * 1024 * 1024
         }
-        const result = await _remuxer.readVideo(readToWasmRead(read), maxFrames, untilMs, fromMs, emit)
+        const result = await _remuxer.readVideo(input, maxFrames, untilMs, fromMs, emit)
         return { ...result, frames }
       },
       setAudioStreamIndex: async (index: number) => { pendingAudioIndex = index },
-      readKeyframe: async (read: ReadFunction, timestamp: number) => {
+      readKeyframe: async (timestamp: number) => {
+        if (preparePreview) {
+          await preparePreview()
+          preparePreview = undefined
+        }
         // libav decodes and scales the keyframe itself whenever WebCodecs cannot do it CORRECTLY: either
         // it is absent entirely (Firefox for Android) or it only offers a hardware decoder for this codec,
         // which repeats the first frame. The build already carries h264, hevc and swscale, so this costs
         // nothing extra and the caller cannot tell the paths apart. Slower, which is right for a preview.
         if (!useWebCodecs) {
           const { width, height } = ensureThumbnail()
-          const { data } = await remuxer.decodeKeyframe(readToWasmRead(read), timestamp, width, height)
+          const { data } = await remuxer.decodeKeyframe(seek, timestamp, width, height)
           const rgba = new Uint8ClampedArray(data)
           return thumbnailPng(tagged
             ? new VideoFrame(rgba, { format: 'RGBA', codedWidth: width, codedHeight: height, timestamp: 0, colorSpace: tagged })
             : await createImageBitmap(new ImageData(rgba, width, height)))
         }
-        const readResult = await remuxer.readKeyframe(readToWasmRead(read), timestamp)
+        const readResult = await remuxer.readKeyframe(seek, timestamp)
         if (!readResult.data?.byteLength) throw new Error('empty keyframe data')
         // a decode error closes the VideoDecoder permanently, so recreate it here or every later readKeyframe call fails
         if (!videoDecoder || videoDecoder.state === 'closed') videoDecoder = makeDecoder()
@@ -735,4 +711,4 @@ const resolvers = {
 
 export type Resolvers = typeof resolvers
 
-expose(resolvers, { transport: globalThis })
+void expose(resolvers, { transport: globalThis })

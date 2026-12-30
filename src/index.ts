@@ -1,4 +1,4 @@
-import type { Attachment, Resolvers, ReadVideoOptions, ReadVideoResult } from './worker'
+import type { Attachment, Index, Resolvers, ReadVideoOptions, ReadVideoResult } from './worker'
 export type { Attachment, DecodedVideoFrame, ReadVideoOptions, ReadVideoResult, VideoInfo } from './worker'
 
 import { MediaSource } from '@banou/ponyfill/media-source'
@@ -93,6 +93,15 @@ const withAbort = async <T>(signal: AbortSignal, task: Promise<T>): Promise<T> =
   finally { signal.removeEventListener('abort', abort!) }
 }
 
+// One transferred buffer from the worker, in the order of the three doubles in C++ Index.
+const unpackIndexes = (buffer: ArrayBuffer) => {
+  const values = new Float64Array(buffer)
+  const indexes: Index[] = []
+  for (let i = 0; i < values.length; i += 3)
+    indexes.push({ index: values[i], timestamp: values[i + 1], pos: values[i + 2] })
+  return indexes
+}
+
 /**
  * The worker, the wasm instance and the serialized task queue that both public entry points share.
  *
@@ -123,22 +132,6 @@ const makeSession = async ({
   })
   const answer = <T>(call: Promise<T>) => withAbort(failure.signal, call)
 
-  const start = async () => {
-    const { makeRemuxer } = await expose<Resolvers>({}, { transport: worker, unregisterSignal: connection.signal })
-    return makeRemuxer({
-      publicPath,
-      length,
-      bufferSize,
-      audioStreamIndex,
-      video,
-      audioCodecs: audioCodecs ?? supportedAudioCodecs()
-    })
-  }
-  const remuxer = await answer(start()).catch((error) => {
-    worker.terminate()
-    throw error
-  })
-
   /**
    * The one way transferring can go wrong, said out loud instead of left to be debugged.
    *
@@ -158,16 +151,37 @@ const makeSession = async ({
     )
   }
 
-  const wasmRead = ({ signal }: AbortController, source = read) => async (offset: number, size: number) => {
-    const failed = { resolved: new ArrayBuffer(0), rejected: true }
-    if (signal.aborted) return failed
-    try {
-      const buffer = await withAbort(signal, source(offset, size))
-      warnIfDetached(buffer, offset)
-      const owned = new Uint8Array(buffer).buffer
-      return { resolved: transferReads ? transfer(owned) : owned, rejected: false }
-    } catch { return failed }
+  const readRange = async (signal: AbortSignal | undefined, source: typeof read, offset: number, size: number) => {
+    if (signal && !signal.aborted) {
+      try {
+        const buffer = await withAbort(signal, source(offset, size))
+        warnIfDetached(buffer, offset)
+        const owned = buffer instanceof ArrayBuffer ? buffer : new Uint8Array(buffer).buffer
+        return { resolved: transferReads ? transfer(owned) : owned, rejected: false }
+      } catch { /* FFmpeg receives a failed read */ }
+    }
+    return { resolved: new ArrayBuffer(0), rejected: true }
   }
+
+  // Send one callback to the worker for the life of the stream. Only the running call can use it, even
+  // while its caller has already received Cancelled and the next seek is waiting for FFmpeg to return.
+  let active: AbortSignal | undefined
+  const start = async () => {
+    const { makeRemuxer } = await expose<Resolvers>({}, { transport: worker, unregisterSignal: connection.signal })
+    return makeRemuxer({
+      publicPath,
+      read: (offset: number, size: number) => readRange(active, read, offset, size),
+      length,
+      bufferSize,
+      audioStreamIndex,
+      video,
+      audioCodecs: audioCodecs ?? supportedAudioCodecs()
+    })
+  }
+  const remuxer = await answer(start()).catch((error) => {
+    worker.terminate()
+    throw error
+  })
 
   const controllers = new Set<AbortController>()
   let destroying: Promise<void> | undefined
@@ -181,17 +195,19 @@ const makeSession = async ({
     controllers.clear()
   }
 
+  const release = () => { active = undefined }
   // An aborted call answers at once, but keeps the module until FFmpeg, still suspended in avio_read, returns.
-  const addTask = <T>(func: (controller: AbortController) => Promise<T>, interrupt = true): Promise<T> => {
+  const addTask = <T>(func: () => Promise<T>, interrupt = true): Promise<T> => {
     if (destroying) return Promise.reject(new Error('Remuxer destroyed'))
     if (interrupt) cancel()
     const controller = new AbortController()
     controllers.add(controller)
     const task = idle.then(() => {
       if (controller.signal.aborted) throw new Error('Cancelled')
-      return answer(func(controller))
+      active = controller.signal
+      return answer(func())
     })
-    idle = task.then(() => {}, () => {})
+    idle = task.then(release, release)
     return withAbort(controller.signal, task).finally(() => controllers.delete(controller))
   }
 
@@ -204,11 +220,14 @@ const makeSession = async ({
     try { if (!failure.signal.aborted) await answer(remuxer.destroy()) } finally { worker.terminate(); connection.abort() }
   })()
 
-  return { worker, remuxer, wasmRead, answer, addTask, ended, destroy }
+  const readAttachments = (source = read): Promise<Attachment[]> =>
+    withAbort(ended.signal, answer(remuxer.readAttachments((offset, size) => readRange(ended.signal, source, offset, size))))
+
+  return { worker, remuxer, readAttachments, answer, addTask, destroy }
 }
 
 export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
-  const { worker, remuxer, wasmRead, answer, addTask, ended, destroy } = await makeSession({
+  const { worker, remuxer, readAttachments, answer, addTask, destroy } = await makeSession({
     ...options,
     bufferSize: options.bufferSize ?? 2_500_000
   })
@@ -216,25 +235,25 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
   const software = options.video === 'software'
   return {
     worker,
-    init: () => addTask(async (abortController) => {
-      const result = await remuxer.init(wasmRead(abortController))
+    init: () => addTask(async () => {
+      const { indexes, ...metadata } = await remuxer.init()
+      const result = { ...metadata, indexes: unpackIndexes(indexes) }
       if (options.lateAttachments || !result.hasAttachments) return result
-      return { ...result, attachments: await remuxer.readAttachments(wasmRead(abortController)) }
+      return { ...result, attachments: await remuxer.readAttachments() }
     }),
     /**
      * The files that a Matroska film carries, after `init`. They are read beside the film, with `read` if that is given, and only `destroy`
      * ends it.
      */
-    readAttachments: (read = options.read): Promise<Attachment[]> =>
-      withAbort(ended.signal, answer(remuxer.readAttachments(wasmRead(ended, read)))),
+    readAttachments,
     destroy,
     /** Content time in seconds in every mode. */
-    seek: (timestamp: number) => addTask(controller => remuxer.seek(wasmRead(controller), timestamp)),
+    seek: (timestamp: number) => addTask(() => remuxer.seek(timestamp)),
     /** In software mode, drain readVideo when backpressure is set, then retry. */
-    read: () => addTask(controller => remuxer.read(wasmRead(controller)), !software),
+    read: () => addTask(() => remuxer.read(), !software),
     /** Software mode only. Each returned plane owns a separate transferable buffer. */
-    readVideo: (limits: ReadVideoOptions = {}): Promise<ReadVideoResult> => addTask(async controller => {
-      const result = await remuxer.readVideo(wasmRead(controller), limits)
+    readVideo: (limits: ReadVideoOptions = {}): Promise<ReadVideoResult> => addTask(async () => {
+      const result = await remuxer.readVideo(limits)
       return {
         ...result,
         frames: result.frames.map(({ y, u, v, ...frame }) => ({
@@ -245,11 +264,11 @@ export const makeRemuxer = async (options: MakeTransmuxerOptions) => {
     /** As the thumbnailer's readKeyframe, for a remuxer that is never read or sought. */
     readKeyframe: (timestamp: number) => software || options.video === 'none'
       ? Promise.reject<ArrayBuffer>(new Error('Use makeThumbnailer for thumbnails unless video is passed through'))
-      : addTask(controller => remuxer.readKeyframe(wasmRead(controller), timestamp)),
+      : addTask(() => remuxer.readKeyframe(timestamp)),
     /** Takes effect on the next seek */
     setAudioStreamIndex: async (index: number) => {
       // a call made just before starts in a microtask, and is not the next one
-      await null
+      await Promise.resolve()
       return answer(remuxer.setAudioStreamIndex(index))
     }
   }
@@ -270,24 +289,27 @@ export type ReadResult = Awaited<ReturnType<Remuxer['read']>>
  * to damage. It also opens files whose audio the muxer refuses outright, which a remuxer cannot.
  */
 export const makeThumbnailer = async (options: MakeTransmuxerOptions) => {
-  const { worker, remuxer, wasmRead, addTask, destroy } = await makeSession({
+  const { worker, remuxer, addTask, destroy } = await makeSession({
     ...options,
     bufferSize: options.bufferSize ?? 1_000_000
   })
 
   return {
     worker,
-    init: () => addTask((abortController) => remuxer.initThumbnail(wasmRead(abortController))),
+    init: () => addTask(async () => {
+      const { indexes, ...metadata } = await remuxer.initThumbnail()
+      return { ...metadata, indexes: unpackIndexes(indexes) }
+    }),
     /**
      * A PNG of the keyframe at or before `timestamp`, in seconds. It is upright and in the shape the film is shown in, and
      * as large as fits 355 by 200 pixels.
      */
-    readKeyframe: (timestamp: number) => addTask((abortController) => remuxer.readKeyframe(wasmRead(abortController), timestamp)),
+    readKeyframe: (timestamp: number) => addTask(() => remuxer.readKeyframe(timestamp)),
     /**
      * The subtitle lines of all tracks that begin between `from`, or the keyframe before it, and `to`, in seconds. A film that is played from a
      * keyframe on never reads the line that began before it and is still on there.
      */
-    readLines: (from: number, to: number) => addTask((abortController) => remuxer.readLines(wasmRead(abortController), from, to)),
+    readLines: (from: number, to: number) => addTask(() => remuxer.readLines(from, to)),
     destroy
   }
 }

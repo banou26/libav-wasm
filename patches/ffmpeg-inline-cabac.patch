@@ -1,0 +1,24 @@
+FFmpeg has an inline form of the same CABAC reader. Keep its state local in the two
+H.264 residual loops, where a call per flag is expensive in a size-optimized build.
+
+--- a/libavcodec/h264_cabac.c
++++ b/libavcodec/h264_cabac.c
+@@ -1671,6 +1671,6 @@
+             uint8_t *sig_ctx = significant_coeff_ctx_base + sig_off; \
+-            if( get_cabac( CC, sig_ctx )) { \
++            if( get_cabac_inline( CC, sig_ctx )) { \
+                 uint8_t *last_ctx = last_coeff_ctx_base + last_off; \
+                 index[coeff_count++] = last; \
+-                if( get_cabac( CC, last_ctx ) ) { \
++                if( get_cabac_inline( CC, last_ctx ) ) { \
+                     last= max_coeff; \
+@@ -1727,3 +1727,3 @@
+  \
+-        if( get_cabac( CC, ctx ) == 0 ) { \
++        if( get_cabac_inline( CC, ctx ) == 0 ) { \
+             node_ctx = coeff_abs_level_transition[0][node_ctx]; \
+@@ -1739,3 +1739,3 @@
+ \
+-            while( coeff_abs < 15 && get_cabac( CC, ctx ) ) { \
++            while( coeff_abs < 15 && get_cabac_inline( CC, ctx ) ) { \
+                 coeff_abs++; \

@@ -222,6 +222,34 @@ test.describe('remuxing', () => {
     }
   })
 
+  test('a lost read while writing a delayed header rejects init', { tag: '@both' }, async ({ page }) => {
+    await open(page)
+    const results = await page.evaluate(async () => {
+      const name = 'h264-ac3.mkv'
+      const file = await (await fetch('/media?name=' + name)).arrayBuffer()
+      const attempt = async (failAt) => {
+        let reads = 0
+        const film = await window.harness.software(name, {
+          video: 'passthrough', audioCodecs: ['ac3'], bufferSize: 4096,
+          read: async (offset, size) => {
+            if (++reads === failAt) throw new Error('lost')
+            return file.slice(offset, offset + size)
+          },
+        })
+        try {
+          const { data } = await film.init()
+          return { reads, boxes: window.harness.topBoxes(data) }
+        } catch (error) {
+          return { reads, error: error.message }
+        } finally { await film.destroy() }
+      }
+      const ok = await attempt()
+      return [ok, await attempt(ok.reads)]
+    })
+    expect(results[0].boxes).toContain('moov')
+    expect(results[1].error).toBe('Cancelled')
+  })
+
   // the header takes a flush for itself, and the first piece came out with the second one, under its time
   test('the first piece of a film with a delayed header is as short as the others, and says where it begins', async ({ page }) => {
     await open(page)
@@ -426,6 +454,56 @@ for (const name of ['h264-aac.mkv', 'h264-aac.mp4']) {
     expect(offsets.filter((offset) => offset < 65_536), `read at ${offsets}`).toEqual([0])
   })
 }
+
+test('a film that fits in one read needs no more requests at EOF', { tag: '@both' }, async ({ page }) => {
+  await open(page)
+  const { offsets, bytes } = await page.evaluate(() => window.harness.openReads('h264-aac.mkv', 2_500_000, 100))
+  expect(bytes).toBeGreaterThan(0)
+  expect(offsets).toEqual([0])
+})
+
+test('a jump back to a recent keyframe can reuse the same bytes after a distant jump', { tag: '@both' }, async ({ page }) => {
+  await open(page)
+  const { steps: [first, other, again] } = await page.evaluate(() =>
+    window.harness.seek('h264-aac.mkv', [30, 10, 30], { bufferSize: 65_536 }))
+  expect(first.offsets.length).toBeGreaterThan(0)
+  expect(other.offsets.length).toBeGreaterThan(0)
+  expect(first.sha256).toMatch(/^[0-9a-f]{64}$/)
+  expect(again.sha256).toEqual(first.sha256)
+  expect(again.pts).toEqual(first.pts)
+  expect(again.offsets).toEqual([])
+})
+
+test('opening a film waits for no preview decoder and the first preview chooses it once', { tag: '@both' }, async ({ page }) => {
+  await open(page)
+  const result = await page.evaluate(async () => {
+    const entry = new URL(location.search ? '/no-jspi-worker.js' : '/build/worker.js', location)
+    const workerUrl = URL.createObjectURL(new Blob([`
+      VideoDecoder.isConfigSupported = async () => {
+        postMessage('checking preview support')
+        return { supported: false }
+      }
+      await import('${entry}')
+    `], { type: 'text/javascript' }))
+    const film = await window.harness.software('h264-aac.mkv', { workerUrl, publicPath: location.origin + '/build/', video: 'passthrough' })
+    let probes = 0
+    film.worker.addEventListener('message', ({ data }) => { if (data === 'checking preview support') probes++ })
+    try {
+      await film.init()
+      const opening = probes
+      const first = await film.readKeyframe(2)
+      const next = await film.readKeyframe(8)
+      return { opening, probes, first: first.byteLength, next: next.byteLength }
+    } finally {
+      await film.destroy()
+      URL.revokeObjectURL(workerUrl)
+    }
+  })
+  expect(result.opening).toBe(0)
+  expect(result.probes).toBe(1)
+  expect(result.first).toBeGreaterThan(0)
+  expect(result.next).toBeGreaterThan(0)
+})
 
 test('an mp4 whose sound lies long before its pictures is read once, and not back and forth', async ({ page }) => {
   await open(page)
@@ -1615,6 +1693,26 @@ test.describe('a worker that fails', () => {
 })
 
 test.describe('byte offsets', () => {
+  test('the header survives heap growth while returning a dense index', { tag: '@both' }, async ({ page }) => {
+    await open(page)
+    const result = await page.evaluate(async () => {
+      const film = await window.harness.software('dense-index.mp4', { video: 'passthrough', bufferSize: 7_500_000 })
+      try {
+        const { data, indexes } = await film.init()
+        return {
+          boxes: window.harness.topBoxes(data), count: indexes.length,
+          last: indexes.at(-1), first: indexes[0],
+        }
+      } finally { await film.destroy() }
+    })
+    expect(result.boxes).toEqual(['ftyp', 'moov'])
+    expect(result.count).toBe(300_000)
+    expect(result.first).toMatchObject({ index: 0, timestamp: 0 })
+    expect(result.last.index).toBe(299_999)
+    expect(result.last.timestamp).toBeCloseTo(299_999 / 24, 4)
+    expect(result.last.pos).toBeGreaterThan(result.first.pos)
+  })
+
   test('index positions increase and stay inside the file', async ({ page }) => {
     await open(page)
     const result = await page.evaluate(() => window.harness.indexes('h264-aac.mkv'))

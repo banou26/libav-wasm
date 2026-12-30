@@ -217,6 +217,22 @@ const silentMusepack = (seconds) => {
  */
 export const FIXTURES = [
   {
+    name: 'dense-index.mp4',
+    why: 'copying a large keyframe index into an embind result can grow the heap and detach the mp4 header',
+    seconds: 12_500,
+    inputs: ['-f', 'lavfi', '-i', 'color=c=black:size=32x32:r=24'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast', '-g', '1', '-movflags', '+faststart'],
+  },
+  {
+    name: 'hi10-motion.mkv',
+    why: 'moving chroma and B-frames exercise fractional motion compensation and rounded averages in 10-bit H.264',
+    seconds: 3,
+    inputs: ['-f', 'lavfi', '-i', 'testsrc2=size=318x238:rate=12'],
+    maps: ['-map', '0:v'],
+    args: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p10le', '-bf', '3', '-g', '18', '-x264-params', 'weightp=0:weightb=0:scenecut=0'],
+  },
+  {
     name: 'hi10-aac.mkv',
     why: '10-bit plane padding, B-frame drain, explicit colour and a non-square pixel aspect ratio',
     seconds: 8,

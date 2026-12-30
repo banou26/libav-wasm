@@ -1,0 +1,68 @@
+A recording carries the start codes of video units through both the parser and the MP4 writer.
+The H.264 parser asks where the first zero is. In the other two scans we can skip 16 positions
+whenever none of the candidate bytes is zero. Let the original code handle all possible matches
+and the short tail. The HEVC parser also keeps eight bytes of history across packet boundaries.
+
+--- a/libavcodec/startcode.c
++++ b/libavcodec/startcode.c
+@@ -30,2 +30,5 @@
+ #include "config.h"
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+
+@@ -34,3 +37,9 @@
+     int i = 0;
+-#if HAVE_FAST_UNALIGNED
++#ifdef __wasm_simd128__
++    for (; size - i >= 16; i += 16) {
++        unsigned zeros = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(buf + i), wasm_i8x16_splat(0)));
++        if (zeros)
++            return i + __builtin_ctz(zeros);
++    }
++#elif HAVE_FAST_UNALIGNED
+     /* we check i < size instead of i + 3 / 7 because it is
+--- a/libavformat/nal.c
++++ b/libavformat/nal.c
+@@ -29,2 +29,5 @@
+ #include "nal.h"
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+
+@@ -40,3 +43,10 @@
+     for (end -= 3; p < end; p += 4) {
+-        uint32_t x = *(const uint32_t*)p;
++        uint32_t x;
++#ifdef __wasm_simd128__
++        if (end - p >= 16 && wasm_i8x16_all_true(wasm_v128_load(p))) {
++            p += 12;
++            continue;
++        }
++#endif
++        x = *(const uint32_t*)p;
+ //      if ((x - 0x01000100) & (~x) & 0x80008000) // little endian
+--- a/libavcodec/hevc/parser.c
++++ b/libavcodec/hevc/parser.c
+@@ -32,2 +32,5 @@
+ #include "parser.h"
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+
+@@ -266,2 +269,15 @@
+
++#ifdef __wasm_simd128__
++        /* A start code recognized at i starts at i - 5. First handle any bytes carried from the preceding packet. */
++        if (i >= 5) {
++            int from = i;
++            while (buf_size - i >= 16 && wasm_i8x16_all_true(wasm_v128_load(buf + i - 5)))
++                i += 16;
++            if (i != from) {
++                pc->state64 = AV_RB64(buf + i - 8);
++                if (i == buf_size)
++                    break;
++            }
++        }
++#endif
+         pc->state64 = (pc->state64 << 8) | buf[i];

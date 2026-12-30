@@ -55,7 +55,7 @@ const sendRange = (req, res, path) => {
   createReadStream(path, { start, end }).pipe(res)
 }
 
-export const startServer = (port = 0) => new Promise((ready) => {
+export const startServer = (port = 0, build = BUILD) => new Promise((ready) => {
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost')
 
@@ -76,7 +76,7 @@ export const startServer = (port = 0) => new Promise((ready) => {
         return res.writeHead(404).end('{}')
       }
     }
-    if (url.pathname.startsWith('/build/')) return sendFile(res, join(BUILD, url.pathname.slice('/build/'.length)))
+    if (url.pathname.startsWith('/build/')) return sendFile(res, join(build, url.pathname.slice('/build/'.length)))
     if (url.pathname === '/') return sendFile(res, join(HERE, 'harness.html'))
     return sendFile(res, join(HERE, url.pathname.slice(1)))
   })

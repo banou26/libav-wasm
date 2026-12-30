@@ -11,6 +11,7 @@
 #include <deque>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 extern "C" {
   #include <libavformat/avio.h>
@@ -197,10 +198,29 @@ typedef struct AudioStream {
 } AudioStream;
 
 typedef struct Index {
-  int index;
+  double index;
   double timestamp;
   double pos;
 } Index;
+
+// The page reads these three numbers together through a Float64Array. Positions can exceed 4 GB.
+static_assert(sizeof(Index) == 3 * sizeof(double));
+
+// Embind copies vector fields while returning a result. A large index can grow the heap and detach
+// an earlier view before even the first line of the worker runs. Make the transfer copy here.
+static val output_bytes(const uint8_t* data, size_t size) {
+  val bytes(typed_memory_view(size, data));
+#ifdef __EMSCRIPTEN__
+  return bytes.call<val>("slice");
+#else
+  return bytes;
+#endif
+}
+
+template<typename T>
+static val vector_bytes(const std::vector<T>& values) {
+  return output_bytes(reinterpret_cast<const uint8_t*>(values.data()), values.size() * sizeof(T));
+}
 
 typedef struct Chapter {
   int index;
@@ -364,6 +384,7 @@ public:
   AVCodecContext *audio_decoder_avcc = nullptr;
   AVFrame *audio_input_frame = nullptr;
   AVFrame *audio_output_frame = nullptr;
+  Packet encoded_packet;
   bool needs_audio_transcoding = false;
 
   // A decoder's output format is its own business: pcm arrives packed 16 bit, wavpack planar 16, truehd
@@ -575,7 +596,6 @@ public:
   std::vector<AudioStream> audio_streams;
   int selected_audio_index = -1;
 
-  emscripten::val resolved_promise = val::undefined();
   emscripten::val read_data_function = val::undefined();
 
   AVPacket* packet = nullptr;
@@ -628,7 +648,6 @@ public:
     const string video = options["video"].as<string>();
     software = video == "software";
     sound_alone = software || video == "none";
-    resolved_promise = options["resolvedPromise"];
     input_length = options["length"].as<double>();
     buffer_size = options["bufferSize"].as<int>();
     selected_audio_index = options["audioStreamIndex"].isUndefined() ? -1 : options["audioStreamIndex"].as<int>();
@@ -1017,6 +1036,8 @@ public:
         return -1;
     }
 
+    encoded_packet.reset(av_packet_alloc());
+    if (!encoded_packet) throw bad_alloc();
     audio_fifo = av_audio_fifo_alloc(audio_avcc->sample_fmt, audio_avcc->ch_layout.nb_channels, aac_frame_size * 4);
     if (!audio_fifo) {
         printf("could not allocate the audio fifo\n");
@@ -1049,12 +1070,7 @@ public:
   }
 
   int send_audio_frame_to_encoder(AVFrame *frame, AVStream *out_stream) {
-    AVPacket *output_packet = av_packet_alloc();
-    if (!output_packet) {
-        printf("could not allocate memory for output packet\n");
-        return -1;
-    }
-
+    AVPacket *output_packet = encoded_packet.get();
     int response = avcodec_send_frame(audio_avcc, frame);
 
     while (response >= 0) {
@@ -1063,7 +1079,6 @@ public:
         break;
       } else if (response < 0) {
         printf("Error while receiving packet from encoder: %s\n", av_err2str(response));
-        av_packet_free(&output_packet);
         return -1;
       }
 
@@ -1081,12 +1096,9 @@ public:
       response = av_interleaved_write_frame(output_format_context, output_packet);
       if (response != 0) {
           printf("Error %d while writing encoded packet: %s\n", response, av_err2str(response));
-          av_packet_free(&output_packet);
           return -1;
       }
-      av_packet_unref(output_packet);
     }
-    av_packet_free(&output_packet);
     return 0;
   }
 
@@ -1257,7 +1269,7 @@ public:
   }
 
   // Returns the requested audioStreamIndex when valid, else the audio stream to start with.
-  int collect_audio_streams() {
+  int collect_audio_streams(bool skip_metadata) {
     audio_streams.clear();
     audio_index = -1;
     int first_audio = -1;
@@ -1272,12 +1284,13 @@ public:
       if (first_usable < 0 && usable) first_usable = i;
       if (first_default < 0 && usable && (in_stream->disposition & AV_DISPOSITION_DEFAULT)) first_default = i;
       if (i == selected_audio_index) selected_valid = true;
+      if (skip_metadata) continue;
       AudioStream audio_stream;
       audio_stream.streamIndex = i;
       if (auto lang = av_dict_get(in_stream->metadata, "language", NULL, 0)) audio_stream.language = lang->value;
       if (auto title = av_dict_get(in_stream->metadata, "title", NULL, 0)) audio_stream.title = title->value;
       audio_stream.disposition = in_stream->disposition;
-      audio_streams.push_back(audio_stream);
+      audio_streams.push_back(std::move(audio_stream));
     }
     // Default to the first track that the file marks as its default, else to its first, of those that can actually
     // reach the output. A file whose first track is a codec this build has no decoder for would otherwise play silent,
@@ -1571,7 +1584,8 @@ public:
    */
   int64_t index_delay(AVStream* stream) {
     if (strncmp(input_format_context->iformat->name, "mov,", 4) != 0 || stream->start_time == AV_NOPTS_VALUE) return 0;
-    for (int i = 0; i < avformat_index_get_entries_count(stream); i++) {
+    const int count = avformat_index_get_entries_count(stream);
+    for (int i = 0; i < count; i++) {
       const AVIndexEntry* entry = avformat_index_get_entry(stream, i);
       if (!(entry->flags & AVINDEX_DISCARD_FRAME)) return max<int64_t>(0, stream->start_time - entry->timestamp);
     }
@@ -1593,9 +1607,10 @@ public:
     if (is_recording()) return keyframes;
     const int64_t delay = index_delay(stream);
     const int64_t gap = in_fragments() ? av_rescale_q(10, { 1, 1 }, stream->time_base) : INT64_MAX;
-    for (int i = 0; i < avformat_index_get_entries_count(stream); i++) {
+    const int count = avformat_index_get_entries_count(stream);
+    for (int i = 0; i < count; i++) {
       const AVIndexEntry* entry = avformat_index_get_entry(stream, i);
-      if (i && entry->timestamp - avformat_index_get_entry(stream, i - 1)->timestamp > gap) break;
+      if (gap != INT64_MAX && i && entry->timestamp - avformat_index_get_entry(stream, i - 1)->timestamp > gap) break;
       if (!(entry->flags & AVINDEX_KEYFRAME) || entry->flags & AVINDEX_DISCARD_FRAME) continue;
       Index index;
       index.index = i;
@@ -1637,7 +1652,7 @@ public:
       throw std::runtime_error("Could not allocate streams_list");
     }
 
-    const int effective_audio = collect_audio_streams();
+    const int effective_audio = collect_audio_streams(skip);
 
     int out_index = 0;
     for (int i = 0; i < number_of_streams; i++) {
@@ -2548,7 +2563,6 @@ public:
   }
 
   val read_video(val read_function, int max_frames, double until_ms, double from_ms, val emit) {
-    resolved_promise.await();
     if (!software || !video_frame) throw runtime_error("readVideo requires init with video: 'software'");
     read_data_function = read_function;
     forget_failed_read();
@@ -2561,7 +2575,9 @@ public:
     int count = 0;
     const auto lasts = [&](const AVFrame* f) { return f->duration > 0 ? f->duration * av_q2d(base) * 1000 : fps > 0 ? 1000 / fps : 0; };
     /** Returns whether the reader takes no more. */
-    const auto hand_out = [&](const AVFrame* f, double pts_ms) {
+    const auto hand_out = [&](AVFrame* f, double pts_ms) {
+      // A seek can decode an entire group to reach its target. Only the picture we keep needs conversion.
+      make_drawable(f);
       val info = video_format(f);
       info.set("ptsMs", pts_ms);
       info.set("durationMs", lasts(f));
@@ -2594,7 +2610,8 @@ public:
           const double due = seek_ms > 0 ? seek_ms : from_ms + before - started, time = pkt ? packet_ms(pkt) : INFINITY;
           const auto& queue = video_packets.packets;
           const bool late = following && time < due && any_of(queue.begin(), queue.end(), [&](const Packet& next) {
-            return packet_ms(next.get()) > time && packet_ms(next.get()) <= due;
+            const double next_ms = packet_ms(next.get());
+            return next_ms > time && next_ms <= due;
           });
           video_decoder_avcc->skip_frame = late && !keep_all ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
           // A null packet at input EOF starts the drain. Keep receiving across
@@ -2613,7 +2630,6 @@ public:
           continue;
         }
         refusals = INT_MIN;
-        make_drawable(video_frame);
       }
       const double pts_ms = video_frame->best_effort_timestamp == AV_NOPTS_VALUE
         ? next_frame_ms : content_seconds(video_frame->best_effort_timestamp, base) * 1000;
@@ -2627,13 +2643,16 @@ public:
       }
       if (pts_ms >= until_ms) break;
       next_frame_ms = pts_ms + lasts(video_frame);
-      av_frame_free(&earlier_frame);
       if (pts_ms + 0.001 >= seek_ms) {
+        av_frame_free(&earlier_frame);
         seek_ms = 0;
         full = hand_out(video_frame, pts_ms);
       } else if (pts_ms >= 0) {
-        earlier_frame = av_frame_clone(video_frame);
+        if (!earlier_frame && !(earlier_frame = av_frame_alloc())) throw bad_alloc();
+        swap(earlier_frame, video_frame);
         earlier_ms = pts_ms;
+      } else {
+        av_frame_free(&earlier_frame);
       }
       av_frame_unref(video_frame);
       if (full) break;
@@ -2684,10 +2703,8 @@ public:
   }
 
   ThumbnailReadResult read_keyframe(emscripten::val read_function, double timestamp) {
-    resolved_promise.await();
     read_data_function = read_function;
 
-    write_vector.clear();
     av_packet_free(&packet);
 
     ThumbnailReadResult result;
@@ -2698,16 +2715,7 @@ public:
       return result;
     }
 
-    write_vector.assign(packet->data, packet->data + packet->size);
-
-    emscripten::val js_write_vector = emscripten::val(
-      emscripten::typed_memory_view(
-        write_vector.size(),
-        write_vector.data()
-      )
-    );
-
-    result.data = js_write_vector;
+    result.data = output_bytes(packet->data, packet->size);
     result.offset = pos;
     result.pts = pts;
     result.duration = duration;
@@ -2727,10 +2735,8 @@ public:
    * calling makeRemuxer separately, and every call there stands up its own worker and its own Remuxer.
    */
   ThumbnailDecodeResult decode_keyframe(emscripten::val read_function, double timestamp, int out_width, int out_height) {
-    resolved_promise.await();
     read_data_function = read_function;
 
-    write_vector.clear();
     av_packet_free(&packet);
 
     ThumbnailDecodeResult result;
@@ -2797,18 +2803,16 @@ public:
       thumbnail_sws, coefficients, frame->color_range == AVCOL_RANGE_JPEG, coefficients, 1, 0, 1 << 16, 1 << 16
     );
 
-    thumbnail_vector.assign((size_t)out_width * (size_t)out_height * 4, 0);
+    thumbnail_vector.resize((size_t)out_width * (size_t)out_height * 4);
     uint8_t* destination_data[4] = { thumbnail_vector.data(), nullptr, nullptr, nullptr };
     int destination_linesize[4] = { out_width * 4, 0, 0, 0 };
 
-    sws_scale(thumbnail_sws, frame->data, frame->linesize, 0, frame->height, destination_data, destination_linesize);
-
-    result.data = emscripten::val(
-      emscripten::typed_memory_view(
-        thumbnail_vector.size(),
-        thumbnail_vector.data()
-      )
-    );
+    if (sws_scale(thumbnail_sws, frame->data, frame->linesize, 0, frame->height, destination_data, destination_linesize) != out_height) {
+      av_frame_free(&frame);
+      read_data_function = val::undefined();
+      return result;
+    }
+    result.data = vector_bytes(thumbnail_vector);
     result.width = out_width;
     result.height = out_height;
     result.pts = pts;
@@ -2863,7 +2867,6 @@ public:
 
   // The subtitle lines from the keyframe at or before `from` up to `to`, in seconds, of an instance that only makes thumbnails.
   ReadResult read_lines(emscripten::val read_function, double from, double to) {
-    resolved_promise.await();
     read_data_function = read_function;
     subtitles.clear();
     forget_failed_read();
@@ -2882,7 +2885,7 @@ public:
     av_packet_free(&line);
 
     ReadResult result;
-    result.subtitles = subtitles;
+    result.subtitles = std::move(subtitles);
     result.cancelled = input_format_context->pb->error;
     read_data_function = val::undefined();
     return result;
@@ -2924,17 +2927,9 @@ public:
     InitResult result;
     result.has_audio = audio_index >= 0;
     if (!song()) result.video_info = video_info();
-    emscripten::val js_write_vector = emscripten::val(
-      emscripten::typed_memory_view(
-        write_vector.size(),
-        write_vector.data()
-      )
-    );
-
-    result.data = js_write_vector;
     if (auto pos = av_dict_get(input_format_context->metadata, "attachments_pos", NULL, 0)) result.attachments_pos = strtod(pos->value, NULL);
-    result.subtitles = subtitles;
-    result.audio_streams = audio_streams;
+    result.subtitles = std::move(subtitles);
+    result.audio_streams = std::move(audio_streams);
     result.audio_stream_index = audio_index;
     result.info = infoObj;
     result.timestamp_offset = -OUTPUT_TS_OFFSET_SECONDS;
@@ -2978,16 +2973,12 @@ public:
      * would then be muxed a second time.
      */
     if (header_pending) {
-      std::vector<SubtitleFragment> header_subtitles = subtitles;
-      read(read_function);
-      // read() cleared `subtitles` and refilled it from the fragment, so the stream headers collected in
-      // init_streams have to go back in front of them
-      header_subtitles.insert(header_subtitles.end(), subtitles.begin(), subtitles.end());
-      result.subtitles = header_subtitles;
-      // reassigned because read() may have reallocated write_vector, leaving the earlier view dangling
-      result.data = emscripten::val(
-        emscripten::typed_memory_view(write_vector.size(), write_vector.data())
-      );
+      auto fragment = read(read_function);
+      if (fragment.cancelled) throw runtime_error("Cancelled");
+      result.subtitles.insert(result.subtitles.end(), fragment.subtitles.begin(), fragment.subtitles.end());
+      result.data = fragment.data;
+    } else {
+      result.data = vector_bytes(write_vector);
     }
 
     read_data_function = val::undefined();
@@ -3065,12 +3056,13 @@ public:
 
   // A transport stream says in every frame how its AAC is made, other containers once for the track and where that changes.
   bool aac_changes(const AVPacket* pkt) const {
+    if (!copies_aac()) return false;
     const auto* par = input_format_context->streams[audio_index]->codecpar;
     size_t size = 0;
     const uint8_t* extradata = av_packet_get_side_data(pkt, AV_PKT_DATA_NEW_EXTRADATA, &size);
     const AacConfig config = audio_bsf ? AacConfig::adts(pkt->data, pkt->size)
       : extradata ? AacConfig(extradata, size) : AacConfig(par->extradata, par->extradata_size);
-    return copies_aac() && config.rate && config != header_aac;
+    return config.rate && config != header_aac;
   }
 
   // From this packet on, up to the next seek. A browser's decoder refuses sound that is not what the init segment says.
@@ -3150,6 +3142,7 @@ public:
     double hole = INFINITY, end = audio_end == INFINITY ? heard_from : audio_end;
     for (const auto& pkt : waiting_audio) {
       hole = min(hole, audio_time(pkt.get()) - end);
+      if (hole <= SHORTEST_HOLE) return 0;
       end += audio_length(pkt.get());
     }
     const bool wma = !strncmp(avcodec_get_name(input_format_context->streams[audio_index]->codecpar->codec_id), "wma", 3);
@@ -3392,8 +3385,6 @@ public:
   }
 
   ReadResult read(emscripten::val read_function) {
-    resolved_promise.await();
-
     read_data_function = read_function;
     forget_failed_read();
 
@@ -3646,15 +3637,8 @@ public:
     }
 
     ReadResult result;
-    emscripten::val js_write_vector = emscripten::val(
-      emscripten::typed_memory_view(
-        write_vector.size(),
-        write_vector.data()
-      )
-    );
-
-    result.data = js_write_vector;
-    result.subtitles = subtitles;
+    result.subtitles = std::move(subtitles);
+    result.data = vector_bytes(write_vector);
     // the fragment this call closed, or at EOF the one the trailer flushed
     result.offset = frag_closed ? closed_pos : frag_pos;
     result.pts = frag_closed ? closed_pts : frag_pts;
@@ -3672,8 +3656,6 @@ public:
   }
 
   ReadResult seek(emscripten::val read_function, double timestamp) {
-    resolved_promise.await();
-
     read_data_function = read_function;
 
     /*
@@ -3749,7 +3731,7 @@ public:
 
     if (software && audio_index < 0) {
       ReadResult result;
-      result.data = val(typed_memory_view(write_vector.size(), write_vector.data()));
+      result.data = vector_bytes(write_vector);
       result.generation = generation;
       read_data_function = val::undefined();
       return result;
@@ -3760,6 +3742,7 @@ public:
 
   // the order matters: audio_buffer's channel count is read back off audio_avcc, so that goes last
   void destroy_audio() {
+    encoded_packet.reset();
     destroy_audio_bsf();
     if (audio_input_frame) {
       av_frame_free(&audio_input_frame);
@@ -3816,7 +3799,9 @@ private:
   static int avio_read(void* opaque, uint8_t* buf, int buf_size) {
     Remuxer* self = reinterpret_cast<Remuxer*>(opaque);
 
-    val result = self->read_data_function((double)self->input_format_context->pb->pos, buf_size).await();
+    const int64_t offset = self->input_format_context->pb->pos;
+    if (offset >= self->input_length) return AVERROR_EOF;
+    val result = self->read_data_function((double)offset, buf_size).await();
     if (result["rejected"].as<bool>()) return AVERROR_EXIT;
 
     // Set through a view: as<std::string>() has embind copy the bytes one by one in JavaScript.
@@ -3863,9 +3848,9 @@ private:
 EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
   emscripten::register_vector<SubtitleFragment>("VectorSubtitleFragment");
   emscripten::register_vector<AudioStream>("VectorAudioStream");
-  emscripten::register_vector<Index>("VectorIndex");
+  emscripten::class_<std::vector<Index>>("VectorIndex").function("bytes", &vector_bytes<Index>);
   emscripten::register_vector<Chapter>("VectorChapter");
-  emscripten::register_vector<uint8_t>("VectorUInt8");
+  emscripten::class_<std::vector<uint8_t>>("VectorUInt8").function("bytes", &vector_bytes<uint8_t>);
 
   emscripten::value_object<SubtitleFragment>("SubtitleFragment")
     .field("streamIndex", &SubtitleFragment::streamIndex)
@@ -3888,11 +3873,6 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     .field("start",  &Chapter::start)
     .field("end",    &Chapter::end)
     .field("title",  &Chapter::title);
-
-  emscripten::value_object<Index>("Index")
-    .field("index",  &Index::index)
-    .field("timestamp",  &Index::timestamp)
-    .field("pos",    &Index::pos);
 
   emscripten::value_object<MediaInfo>("MediaInfo")
     .field("formatName",      &MediaInfo::formatName)
@@ -3956,7 +3936,7 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
 
   emscripten::class_<Remuxer>("Remuxer")
     .constructor<emscripten::val>()
-    // every method that reaches the JS read, or awaits resolved_promise, has to be marked
+    // every method that can reach the JS read has to be marked
     .function("init",    &Remuxer::init SUSPENDS)
     .function("read",    &Remuxer::read SUSPENDS)
     .function("readVideo", &Remuxer::read_video SUSPENDS)

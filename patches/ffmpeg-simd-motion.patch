@@ -1,0 +1,100 @@
+With high bit depth each row of eight samples fits in a single Wasm vector. Put and
+average use the same unsigned rounding as FFmpeg's packed operations. For 10-bit
+chroma, compute the eight bilinear predictions together, reading a neighbouring
+row or column only when the corresponding weight is nonzero.
+
+--- a/libavcodec/pel_template.c
++++ b/libavcodec/pel_template.c
+@@ -26,4 +26,17 @@
+ #include "bit_depth_template.c"
+
++#if defined(__wasm_simd128__) && BIT_DEPTH > 8
++#include <wasm_simd128.h>
++#define AVG_ROW_avg(a, b) wasm_u16x8_avgr(wasm_v128_load(a), b)
++#define AVG_ROW_put(a, b) b
++#define ROW_8(OPNAME, OP) wasm_v128_store(block, AVG_ROW_ ## OPNAME(block, wasm_v128_load(pixels)))
++#else
++#define ROW_8(OPNAME, OP) do {                                              \
++        OP(*((pixel4 *) block), AV_RN4P(pixels));                           \
++        OP(*((pixel4 *) (block + 4 * sizeof(pixel))),                       \
++           AV_RN4P(pixels + 4 * sizeof(pixel)));                            \
++    } while (0)
++#endif
++
+ #define DEF_PEL(OPNAME, OP)                                             \
+ static inline void FUNCC(OPNAME ## _pixels2)(uint8_t *block,            \
+@@ -60,7 +73,5 @@
+     int i;                                                              \
+     for (i = 0; i < h; i++) {                                           \
+-        OP(*((pixel4 *) block), AV_RN4P(pixels));                       \
+-        OP(*((pixel4 *) (block + 4 * sizeof(pixel))),                   \
+-           AV_RN4P(pixels + 4 * sizeof(pixel)));                        \
++        ROW_8(OPNAME, OP);                                              \
+         pixels += line_size;                                            \
+         block  += line_size;                                            \
+@@ -79,2 +90,5 @@
+ #undef op_avg
+ #undef op_put
++#undef ROW_8
++#undef AVG_ROW_avg
++#undef AVG_ROW_put
+--- a/libavcodec/h264chroma.c
++++ b/libavcodec/h264chroma.c
+@@ -39,4 +39,45 @@
+     c->avg_h264_chroma_pixels_tab[3] = avg_h264_chroma_mc1_ ## depth ## _c; \
+
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++
++/* The weights sum to 64, so the largest intermediate, including rounding,
++ * is 1023 * 64 + 32. Deeper video needs the 32-bit calculation. */
++static av_always_inline void chroma10(uint8_t *dst, const uint8_t *src,
++                                      ptrdiff_t stride, int h, int x, int y, int avg)
++{
++    const v128_t a = wasm_i16x8_splat((8 - x) * (8 - y));
++    const v128_t b = wasm_i16x8_splat(x * (8 - y));
++    const v128_t c = wasm_i16x8_splat((8 - x) * y);
++    const v128_t d = wasm_i16x8_splat(x * y);
++    for (int i = 0; i < h; i++) {
++        v128_t sum = wasm_i16x8_mul(a, wasm_v128_load(src));
++        if (x)
++            sum = wasm_i16x8_add(sum, wasm_i16x8_mul(b, wasm_v128_load(src + 2)));
++        if (y) {
++            sum = wasm_i16x8_add(sum, wasm_i16x8_mul(c, wasm_v128_load(src + stride)));
++            if (x)
++                sum = wasm_i16x8_add(sum, wasm_i16x8_mul(d, wasm_v128_load(src + stride + 2)));
++        }
++        sum = wasm_u16x8_shr(wasm_i16x8_add(sum, wasm_i16x8_splat(32)), 6);
++        if (avg)
++            sum = wasm_u16x8_avgr(sum, wasm_v128_load(dst));
++        wasm_v128_store(dst, sum);
++        src += stride;
++        dst += stride;
++    }
++}
++
++static void put_chroma10(uint8_t *dst, const uint8_t *src, ptrdiff_t stride, int h, int x, int y)
++{
++    chroma10(dst, src, stride, h, x, y, 0);
++}
++
++static void avg_chroma10(uint8_t *dst, const uint8_t *src, ptrdiff_t stride, int h, int x, int y)
++{
++    chroma10(dst, src, stride, h, x, y, 1);
++}
++#endif
++
+ av_cold void ff_h264chroma_init(H264ChromaContext *c, int bit_depth)
+ {
+@@ -47,5 +88,10 @@
+     }
+
+-#if ARCH_AARCH64
++#if defined(__wasm_simd128__)
++    if (bit_depth == 10) {
++        c->put_h264_chroma_pixels_tab[0] = put_chroma10;
++        c->avg_h264_chroma_pixels_tab[0] = avg_chroma10;
++    }
++#elif ARCH_AARCH64
+     ff_h264chroma_init_aarch64(c, bit_depth);
+ #elif ARCH_ARM

@@ -4,5 +4,6 @@
 globalThis.VideoDecoder = undefined
 globalThis.EncodedVideoChunk = undefined
 globalThis.VideoFrame = undefined
+if (new URL(location.href).searchParams.has('nojspi')) delete WebAssembly.Suspending
 
 await import('/build/worker.js')
