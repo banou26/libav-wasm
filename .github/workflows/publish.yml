@@ -45,7 +45,7 @@ jobs:
       # Node 19 refuses to load an extensionless file inside a "type": "module" package. That is the
       # error every run of the old workflow died on, and it reads as a broken dependency rather than
       # a stale runtime.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -135,7 +135,7 @@ jobs:
       # NO `cache: npm` either: setup-node registers a post-job step that saves the cache, and this
       # job never installs, so that post-step errors and the JOB goes red while every step in it
       # reports success.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
