@@ -484,6 +484,15 @@ export const FIXTURES = [
     args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
   },
   {
+    name: 'h264-aac-pgs.mkv',
+    why: 'non-text PGS subtitle packets carry binary bytes and must bypass UTF-8 string conversion',
+    seconds: 4,
+    pgs: true,
+    subtitles: true,
+    inputs: inputs(),
+    args: [...encode(), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+  },
+  {
     name: 'marked-tracks.mkv',
     why: 'two sounds and two tracks of lines, each marked as something else, and a line that is on at the keyframe at 8 s',
     seconds: 20,
@@ -1424,6 +1433,45 @@ export const LARGE_FIXTURE = {
   args: ['-c:v', 'rawvideo', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
 }
 
+// Two Blu-ray PGS display sets: a 2x2 object with non-UTF-8 sentinel bytes
+// (0x00, 0x80, 0xC0, 0xAF, 0xFE, 0xFF) followed 1.5 s later by a clear PCS.
+const PGS_TRACK = (() => {
+  const segment = (pts90k, type, payload) => {
+    const header = Buffer.alloc(13)
+    header.write('PG', 0, 'ascii')
+    header.writeUInt32BE(pts90k, 2)
+    header.writeUInt32BE(0, 6)
+    header.writeUInt8(type, 10)
+    header.writeUInt16BE(payload.length, 11)
+    return Buffer.concat([header, payload])
+  }
+  const pcs1 = Buffer.from([
+    0x01, 0x40, 0x00, 0xf0, 0x10, 0x00, 0x01, 0x80, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x78,
+  ])
+  const wds1 = Buffer.from([0x01, 0x00, 0x00, 0x64, 0x00, 0x78, 0x00, 0x02, 0x00, 0x02])
+  const pds1 = Buffer.from([
+    0x00, 0x00,
+    0x00, 0x10, 0x80, 0x80, 0x00,
+    0x01, 0xeb, 0xaf, 0xfe, 0xff,
+  ])
+  const rle = Buffer.from([0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00])
+  const ods1 = Buffer.from([
+    0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 4 + rle.length,
+    0x00, 0x02, 0x00, 0x02, ...rle,
+  ])
+  const pcs2 = Buffer.from([0x01, 0x40, 0x00, 0xf0, 0x10, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00])
+  return Buffer.concat([
+    segment(90_000, 0x16, pcs1),
+    segment(90_000, 0x17, wds1),
+    segment(90_000, 0x14, pds1),
+    segment(90_000, 0x15, ods1),
+    segment(90_000, 0x80, Buffer.alloc(0)),
+    segment(225_000, 0x16, pcs2),
+    segment(225_000, 0x80, Buffer.alloc(0)),
+  ])
+})()
+
 const SUBTITLE_TRACK = `1
 00:00:01,000 --> 00:00:05,000
 first line
@@ -1792,12 +1840,35 @@ const build = async (fixture) => {
     args.push('-i', streamPath)
   }
 
+  let nextInput = fixture.stream ? 3 : 2
+  if (fixture.pgs) {
+    const pgsPath = `${target}.sup`
+    await writeFile(pgsPath, PGS_TRACK)
+    args.push('-itsoffset', '1', '-f', 'sup', '-i', pgsPath)
+    extra.push(
+      '-c:s:0', 'copy',
+      '-metadata:s:s:0', 'language=eng',
+      '-metadata:s:s:0', 'title=Blu-ray',
+      '-disposition:s:0', 'default',
+    )
+    maps.push('-map', `${nextInput++}:s`)
+  }
+
   if (fixture.subtitles) {
     const subPath = join(FIXTURE_DIR, `${fixture.name}.srt`)
     await writeFile(subPath, SUBTITLE_TRACK)
     args.push('-i', subPath)
-    extra.push('-c:s', fixture.subtitles === true ? 'ass' : fixture.subtitles)
-    maps.push('-map', '2:s')
+    if (fixture.pgs) {
+      extra.push(
+        '-c:s:1', fixture.subtitles === true ? 'ass' : fixture.subtitles,
+        '-metadata:s:s:1', 'language=jpn',
+        '-metadata:s:s:1', 'title=Signs',
+        '-disposition:s:1', '0',
+      )
+    } else {
+      extra.push('-c:s', fixture.subtitles === true ? 'ass' : fixture.subtitles)
+    }
+    maps.push('-map', `${nextInput++}:s`)
   }
 
   if (fixture.cover) {

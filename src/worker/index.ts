@@ -97,6 +97,8 @@ export type RemuxerInstanceSubtitleFragment =
     isHeader: boolean
     streamIndex: number
     data: string
+    codec: string
+    bytes?: Uint8Array<ArrayBuffer>
     format: string[]
     language: string
     title: string
@@ -110,6 +112,8 @@ export type SubtitleFragment =
     type: 'header'
     streamIndex: number
     content: string
+    codec?: string
+    bytes?: Uint8Array<ArrayBuffer>
     format: string[]
     language: string
     title: string
@@ -125,6 +129,8 @@ export type SubtitleFragment =
     dialogueIndex: number
     layer: number
     content: string
+    codec?: string
+    bytes?: Uint8Array<ArrayBuffer>
     fields: Record<string, string>
   }
 
@@ -373,9 +379,14 @@ const takeSubtitles = ({ subtitles, cancelled }: WasmChunk) => {
     subtitles.delete()
     throw new Error('Cancelled')
   }
-  return vectorToArray(subtitles).map(({ isHeader, data, disposition: _disposition, ...subtitle }) => {
+  return vectorToArray(subtitles).map(({ isHeader, data, bytes, disposition: _disposition, ...subtitle }) => {
     if (isHeader) throw new Error('Subtitle type is header')
-    return { ...subtitle, type: 'dialogue', content: data }
+    return {
+      ...subtitle,
+      type: 'dialogue',
+      content: data,
+      ...(bytes !== undefined ? { bytes } : {}),
+    }
   })
 }
 
@@ -483,10 +494,11 @@ const resolvers = {
           data: transfer(data.buffer),
           videoExtradata: videoExtradata.buffer,
           indexes: transfer(indexes.buffer),
-          subtitles: vectorToArray(subtitles).map(({ isHeader, data, disposition, ...subtitle }) => ({
+          subtitles: vectorToArray(subtitles).map(({ isHeader, data, bytes, disposition, ...subtitle }) => ({
             ...subtitle,
             type: isHeader ? 'header' : 'dialogue',
             content: data,
+            ...(bytes !== undefined ? { bytes } : {}),
             flags: flagsOf(disposition),
           })),
           audioStreams: vectorToArray(audioStreams).map(({ disposition, ...stream }) => ({ ...stream, flags: flagsOf(disposition) })),

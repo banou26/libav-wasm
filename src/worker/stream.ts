@@ -53,7 +53,9 @@ export const serveStream = (port: MessagePort, next: (request: Request) => Promi
     }
     try {
       const output = await next(data)
-      const buffers = 'frames' in output ? output.frames.flatMap(f => [f.y.buffer, f.u.buffer, f.v.buffer]) : [output.data]
+      const buffers = 'frames' in output
+        ? output.frames.flatMap(f => [f.y.buffer, f.u.buffer, f.v.buffer])
+        : [output.data, ...(output.subtitles?.flatMap(s => s.bytes ? [s.bytes.buffer] : []) ?? [])]
       port.postMessage(output, buffers)
     } catch (error) {
       port.postMessage({ error: error instanceof Error ? error.message : String(error), rangeError: error instanceof RangeError })

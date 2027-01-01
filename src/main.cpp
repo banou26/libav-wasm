@@ -186,14 +186,16 @@ struct Colours {
 };
 
 typedef struct SubtitleFragment {
-  int streamIndex;
-  bool isHeader;
+  int streamIndex = 0;
+  bool isHeader = false;
   std::string data;
+  std::string codec;
+  emscripten::val bytes = emscripten::val::undefined();
   std::string language;
   std::string title;
   int disposition = 0;
-  long start;
-  long end;
+  long start = 0;
+  long end = 0;
 } SubtitleFragment;
 
 typedef struct AudioStream {
@@ -226,6 +228,32 @@ static val output_bytes(const uint8_t* data, size_t size) {
   return bytes.call<val>("slice");
 #else
   return bytes;
+#endif
+}
+
+static inline std::string subtitle_codec_name(AVCodecID codec_id) {
+  const char* name = avcodec_get_name(codec_id);
+  return name ? std::string(name) : std::string();
+}
+
+static inline bool is_text_subtitle(AVCodecID codec_id) {
+  if (codec_id == AV_CODEC_ID_HDMV_TEXT_SUBTITLE || codec_id == AV_CODEC_ID_ARIB_CAPTION || codec_id == AV_CODEC_ID_EIA_608)
+    return false;
+  const AVCodecDescriptor* desc = avcodec_descriptor_get(codec_id);
+  return desc && (desc->props & AV_CODEC_PROP_TEXT_SUB) != 0 && (desc->props & AV_CODEC_PROP_BITMAP_SUB) == 0;
+}
+
+static inline void assign_subtitle_bytes(SubtitleFragment& fragment, const uint8_t* data, int size) {
+  if (!data || size <= 0) {
+#ifdef __EMSCRIPTEN__
+    if (!fragment.isHeader) fragment.bytes = output_bytes(nullptr, 0);
+#endif
+    return;
+  }
+#ifdef __EMSCRIPTEN__
+  fragment.bytes = output_bytes(data, static_cast<size_t>(size));
+#else
+  fragment.data.assign(reinterpret_cast<const char*>(data), static_cast<size_t>(size));
 #endif
 }
 
@@ -1789,6 +1817,7 @@ public:
         SubtitleFragment subtitle_fragment = SubtitleFragment();
         subtitle_fragment.streamIndex = i;
         subtitle_fragment.isHeader = true;
+        subtitle_fragment.codec = subtitle_codec_name(in_codecpar->codec_id);
         subtitle_fragment.start = 0;
         subtitle_fragment.end = 0;
         AVDictionaryEntry* lang = av_dict_get(in_stream->metadata, "language", NULL, 0);
@@ -1796,15 +1825,17 @@ public:
         AVDictionaryEntry* title = av_dict_get(in_stream->metadata, "title", NULL, 0);
         if (title) subtitle_fragment.title = title->value;
         subtitle_fragment.disposition = in_stream->disposition;
-        std::string subtitle_data;
         if (AVCodecContext* text = text_subtitle_decoder(i)) {
-          subtitle_data.assign((char*)text->subtitle_header, text->subtitle_header_size);
+          if (text->subtitle_header && text->subtitle_header_size > 0)
+            subtitle_fragment.data.assign((char*)text->subtitle_header, text->subtitle_header_size);
+        } else if (is_text_subtitle(in_codecpar->codec_id)) {
+          if (in_codecpar->extradata && in_codecpar->extradata_size > 0)
+            subtitle_fragment.data.assign((char*)in_codecpar->extradata, in_codecpar->extradata_size);
         } else {
-          subtitle_data.assign((char*)in_codecpar->extradata, in_codecpar->extradata_size);
+          assign_subtitle_bytes(subtitle_fragment, in_codecpar->extradata, in_codecpar->extradata_size);
         }
-        subtitle_fragment.data = subtitle_data;
 
-        subtitles.push_back(subtitle_fragment);
+        subtitles.push_back(std::move(subtitle_fragment));
         continue;
       }
 
@@ -2013,16 +2044,25 @@ public:
 
   // the lines of a packet of a subtitle track, for the caller
   void collect_lines(AVPacket* packet) {
-    const AVRational time_base = input_format_context->streams[packet->stream_index]->time_base;
+    const AVStream* stream = input_format_context->streams[packet->stream_index];
+    const AVRational time_base = stream->time_base;
+    const AVCodecID codec_id = stream->codecpar->codec_id;
+    const int64_t ts = packet->pts != AV_NOPTS_VALUE ? packet->pts : (packet->dts != AV_NOPTS_VALUE ? packet->dts : 0);
     SubtitleFragment line;
     line.streamIndex = packet->stream_index;
     line.isHeader = false;
-    line.start = av_rescale_q(packet->pts, time_base, { 1, 1000 });
-    line.end   = line.start + av_rescale_q(packet->duration, time_base, { 1, 1000 });
+    line.codec = subtitle_codec_name(codec_id);
+    line.start = av_rescale_q(ts, time_base, { 1, 1000 });
+    line.end   = line.start + (packet->duration > 0 ? av_rescale_q(packet->duration, time_base, { 1, 1000 }) : 0);
     AVCodecContext* text = text_subtitle_decoder(packet->stream_index);
     if (!text) {
-      line.data.assign((char*)packet->data, packet->size);
-      subtitles.push_back(line);
+      if (is_text_subtitle(codec_id)) {
+        if (packet->data && packet->size > 0)
+          line.data.assign((char*)packet->data, packet->size);
+      } else {
+        assign_subtitle_bytes(line, packet->data, packet->size);
+      }
+      subtitles.push_back(std::move(line));
       return;
     }
     AVSubtitle decoded;
@@ -2030,8 +2070,9 @@ public:
     if (avcodec_decode_subtitle2(text, &decoded, &got, packet) < 0 || !got) return;
     for (unsigned r = 0; r < decoded.num_rects; r++) {
       if (!decoded.rects[r]->ass) continue;
-      line.data = decoded.rects[r]->ass;
-      subtitles.push_back(line);
+      SubtitleFragment cue = line;
+      cue.data = decoded.rects[r]->ass;
+      subtitles.push_back(std::move(cue));
     }
     avsubtitle_free(&decoded);
   }
@@ -4023,6 +4064,8 @@ EMSCRIPTEN_BINDINGS(libav_wasm_simplified) {
     .field("streamIndex", &SubtitleFragment::streamIndex)
     .field("isHeader",    &SubtitleFragment::isHeader)
     .field("data",        &SubtitleFragment::data)
+    .field("codec",       &SubtitleFragment::codec)
+    .field("bytes",       &SubtitleFragment::bytes)
     .field("language",    &SubtitleFragment::language)
     .field("title",       &SubtitleFragment::title)
     .field("disposition", &SubtitleFragment::disposition)

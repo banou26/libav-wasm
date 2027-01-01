@@ -155,14 +155,104 @@ test.describe('remuxing', () => {
   // matroska counts milliseconds, the player's unit, so it hides an unconverted time; ffmpeg's mov_text counts 1/1000000
   test('subtitle cues are timed in milliseconds, whatever time base the track counts in', async ({ page }) => {
     await open(page)
-    for (const name of ['h264-aac-movtext.mp4', 'h264-aac-srt.mkv', 'h264-aac-subs.mkv']) {
-      const { dialogues } = await page.evaluate((fixture) => window.harness.subtitles(fixture), name)
+    for (const [name, codec] of [['h264-aac-movtext.mp4', 'mov_text'], ['h264-aac-srt.mkv', 'subrip'], ['h264-aac-subs.mkv', 'ass']]) {
+      const { headers, dialogues } = await page.evaluate((fixture) => window.harness.subtitles(fixture), name)
+      expect(headers[0].codec, name).toBe(codec)
+      expect(headers[0].hasBytes, name).toBe(false)
+      expect(dialogues.every((d) => d.codec === codec && !d.hasBytes), name).toBe(true)
       expect(dialogues.map(({ content, start, end }) => [content.split(',').at(-1), start, end]), name).toEqual([
         ['first line', 1000, 5000],
         ['second line', 6000, 10000],
         ['third line', 11000, 15000],
       ])
     }
+  })
+
+  test('non-text PGS subtitle packets keep raw binary bytes and codec name', { tag: '@both' }, async ({ page }) => {
+    const file = join(FIXTURE_DIR, 'h264-aac-pgs.mkv')
+    const run = promisify(execFile)
+    const { stdout: meta } = await run('ffprobe', [
+      '-v', 'error', '-select_streams', 's:0', '-show_entries', 'packet=size,pts_time', '-of', 'json', file,
+    ])
+    const { stdout: raw } = await run('ffmpeg', [
+      '-v', 'error', '-i', file, '-map', '0:s:0', '-c', 'copy', '-f', 'data', '-',
+    ], { encoding: 'buffer' })
+    const packets = JSON.parse(meta).packets
+    expect(packets).toHaveLength(2)
+    let offset = 0
+    const expectedPackets = packets.map((packet) => {
+      const size = Number(packet.size)
+      const bytes = [...raw.subarray(offset, offset + size)]
+      offset += size
+      return { bytes, ptsMs: Math.round(Number(packet.pts_time) * 1000) }
+    })
+    expect(offset).toBe(raw.length)
+    for (const byte of [0x00, 0x80, 0xc0, 0xaf, 0xfe, 0xff]) {
+      expect(expectedPackets[0].bytes).toContain(byte)
+    }
+
+    const moved = []
+    page.on('console', (msg) => {
+      if (msg.text().startsWith('sub-moved ')) moved.push(msg.text())
+    })
+    await open(page)
+    const result = await page.evaluate(() => window.harness.binarySubtitles('h264-aac-pgs.mkv', 2, 0, 3))
+
+    const pgsHeader = result.headers.find((h) => h.codec === 'hdmv_pgs_subtitle')
+    const assHeader = result.headers.find((h) => h.codec === 'ass')
+    expect(pgsHeader).toMatchObject({
+      codec: 'hdmv_pgs_subtitle',
+      content: '',
+      hasBytes: false,
+      language: 'eng',
+      title: 'Blu-ray',
+      flags: { default: true },
+    })
+    expect(assHeader).toMatchObject({
+      codec: 'ass',
+      hasBytes: false,
+      language: 'jpn',
+      title: 'Signs',
+    })
+    expect(assHeader.content).toMatch(/\[Events\]\r?\nFormat: Layer, Start, End, Style/)
+
+    const pgsDialogues = result.dialogues.filter((d) => d.streamIndex === pgsHeader.streamIndex)
+    const assDialogues = result.dialogues.filter((d) => d.streamIndex === assHeader.streamIndex)
+    expect(pgsDialogues).toHaveLength(2)
+    for (const [i, expected] of expectedPackets.entries()) {
+      expect(pgsDialogues[i]).toMatchObject({
+        codec: 'hdmv_pgs_subtitle',
+        content: '',
+        hasBytes: true,
+        isUint8Array: true,
+        bytes: expected.bytes,
+        start: expected.ptsMs,
+        end: expected.ptsMs,
+      })
+    }
+    expect(assDialogues.length).toBeGreaterThan(0)
+    expect(assDialogues[0]).toMatchObject({ codec: 'ass', hasBytes: false })
+    expect(assDialogues[0].content).toContain('first line')
+
+    const soughtPgs = result.sought.filter((d) => d.streamIndex === pgsHeader.streamIndex)
+    expect(soughtPgs).toHaveLength(1)
+    expect(soughtPgs[0]).toMatchObject({
+      codec: 'hdmv_pgs_subtitle',
+      content: '',
+      hasBytes: true,
+      isUint8Array: true,
+      bytes: expectedPackets[1].bytes,
+      start: expectedPackets[1].ptsMs,
+      end: expectedPackets[1].ptsMs,
+    })
+
+    const linePgs = result.lines.filter((d) => d.streamIndex === pgsHeader.streamIndex)
+    expect(linePgs.map((d) => d.bytes)).toEqual(expectedPackets.map((p) => p.bytes))
+    expect(linePgs.every((d) => d.codec === 'hdmv_pgs_subtitle' && d.hasBytes && d.isUint8Array)).toBe(true)
+
+    expect(moved.flatMap((entry) => entry.slice('sub-moved '.length).split(','))).toEqual(
+      expectedPackets.map((packet) => String(packet.bytes.length)),
+    )
   })
 
   test('the marks of the tracks come along, and the sound that is marked as the default plays', async ({ page }) => {

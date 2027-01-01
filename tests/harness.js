@@ -416,11 +416,68 @@ window.harness = {
       const dialogues = []
       for (let i = 0; i < 20; i++) {
         const chunk = await remuxer.read()
-        dialogues.push(...chunk.subtitles.map(({ content, start, end }) => ({ content, start, end })))
+        dialogues.push(...chunk.subtitles.map((subtitle) => ({
+          content: subtitle.content, start: subtitle.start, end: subtitle.end, codec: subtitle.codec, hasBytes: 'bytes' in subtitle,
+        })))
         if (chunk.finished) break
       }
-      return { headers: init.subtitles.map(({ content, streamIndex }) => ({ content, streamIndex })), dialogues }
+      return {
+        headers: init.subtitles.map((subtitle) => ({
+          content: subtitle.content, streamIndex: subtitle.streamIndex, codec: subtitle.codec, hasBytes: 'bytes' in subtitle,
+        })),
+        dialogues,
+      }
     } finally { await remuxer.destroy() }
+  },
+
+  /** Full subtitle metadata and raw binary payloads across init, read, seek, and thumbnailer readLines. */
+  async binarySubtitles(name, seekAt, linesFrom, linesTo) {
+    const entry = new URL(DEFAULT_WORKER, location)
+    const workerUrl = URL.createObjectURL(new Blob([`
+      const post = MessagePort.prototype.postMessage
+      MessagePort.prototype.postMessage = function (message, options) {
+        const list = Array.isArray(options) ? options : options?.transfer ?? []
+        const buffers = list.filter(x => x instanceof ArrayBuffer)
+        const subBuffers = (message?.subtitles ?? []).flatMap(s => s.bytes ? [s.bytes.buffer] : [])
+        const subSizes = (message?.subtitles ?? []).flatMap(s => s.bytes ? [s.bytes.byteLength] : [])
+        post.apply(this, arguments)
+        if (subSizes.length && subBuffers.every(b => buffers.includes(b) && b.byteLength === 0))
+          console.log('sub-moved ' + subSizes.join(','))
+      }
+      await import('${entry}')
+    `], { type: 'text/javascript' }))
+    const describe = (item) => ({
+      streamIndex: item.streamIndex,
+      codec: item.codec,
+      content: item.content,
+      hasBytes: 'bytes' in item,
+      isUint8Array: item.bytes instanceof Uint8Array,
+      bytes: item.bytes ? [...item.bytes] : undefined,
+      ...(item.type === 'header'
+        ? { language: item.language, title: item.title, flags: item.flags }
+        : { start: item.start, end: item.end }),
+    })
+    let remuxer
+    let thumbnailer
+    try {
+      const { length, read } = await sourceFor(name)
+      remuxer = await makeRemuxer({ ...common(length, read, workerUrl), publicPath: `${location.origin}/build/` })
+      thumbnailer = await makeThumbnailer({ ...common(length, read), publicPath: `${location.origin}/build/` })
+      const init = await remuxer.init()
+      const dialogues = []
+      for (let i = 0; i < 20; i++) {
+        const chunk = await remuxer.read()
+        dialogues.push(...chunk.subtitles.map(describe))
+        if (chunk.finished) break
+      }
+      const sought = (await remuxer.seek(seekAt)).subtitles.map(describe)
+      await thumbnailer.init()
+      const lines = (await thumbnailer.readLines(linesFrom, linesTo)).map(describe)
+      return { headers: init.subtitles.map(describe), dialogues, sought, lines }
+    } finally {
+      await Promise.all([remuxer?.destroy(), thumbnailer?.destroy()])
+      URL.revokeObjectURL(workerUrl)
+    }
   },
 
   /** what each track is marked as, and which of the sounds plays */

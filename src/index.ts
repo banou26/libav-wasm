@@ -1,5 +1,5 @@
 import type { Attachment, Index, Resolvers, ReadVideoOptions, ReadVideoResult } from './worker'
-export type { Attachment, DecodedVideoFrame, ReadVideoOptions, ReadVideoResult, VideoInfo } from './worker'
+export type { Attachment, DecodedVideoFrame, ReadVideoOptions, ReadVideoResult, SubtitleFragment, TrackFlags, VideoInfo } from './worker'
 
 import { MediaSource } from '@banou/ponyfill/media-source'
 import { expose, transfer } from 'osra'
